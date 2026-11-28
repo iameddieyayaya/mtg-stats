@@ -267,8 +267,10 @@ export function favoriteRows(decks: TrackedDeck[], settings: TagSettings) {
   return decks.filter(deck => deck.isFavorite).map(deck => analyticsRow(deck, settings));
 }
 
-export type RowFilters = { search?: string; color?: string; status?: string };
-export function filterRows(rows: AnalyticsRow[], { search, color, status }: RowFilters) {
+const comparisonFilterKeys = ['search', 'color', 'status'] as const;
+type RowFilters = Partial<Record<(typeof comparisonFilterKeys)[number], string>>;
+
+function filterRows(rows: AnalyticsRow[], { search, color, status }: RowFilters) {
   const query = search?.trim().toLowerCase();
   return rows.filter(row =>
     (!query || ['name', 'strategy'].some(id => String(row.values[id] ?? '').toLowerCase().includes(query))) &&
@@ -332,8 +334,19 @@ export function comparisonBenchmark(rows: AnalyticsRow[]) {
 }
 
 // Both adapters receive projected Favorites, never the saved card inventory.
-type ComparisonRequest = { filters?: RowFilters; columnIds?: readonly string[]; extraColumns?: readonly string[]; selectedIds?: readonly string[] };
-export function comparisonModel(favorites: AnalyticsRow[], { filters, columnIds, extraColumns, selectedIds }: ComparisonRequest = {}) {
+type ComparisonRequest = { filters?: RowFilters; columnIds?: readonly string[]; extraColumns?: readonly string[] };
+
+function comparisonRequest(query: URLSearchParams): ComparisonRequest {
+  const filters: RowFilters = {};
+  for (const key of comparisonFilterKeys) {
+    const value = query.get(key);
+    if (value !== null) filters[key] = value;
+  }
+  return { filters, columnIds: query.getAll('column') };
+}
+
+export function comparisonModel(favorites: AnalyticsRow[], request: ComparisonRequest | URLSearchParams = {}) {
+  const { filters, columnIds, extraColumns } = request instanceof URLSearchParams ? comparisonRequest(request) : request;
   const rows = filters ? filterRows(favorites, filters) : favorites;
   const exact = columnIds?.length ? new Set(columnIds) : null;
   const extra = !exact && extraColumns?.length ? new Set(extraColumns) : null;
@@ -354,8 +367,21 @@ export function comparisonModel(favorites: AnalyticsRow[], { filters, columnIds,
   priceCoverage.partial &&= priceCoverage.pricedDecks > 0;
   return {
     rows, columns, summary: summarize(rows), benchmark: comparisonBenchmark(rows),
-    selected: selectedIds?.length ? rows.filter(row => selectedIds.includes(row.id)) : [],
     priceCoverage, manaCoverage,
+    retainSelection(ids: string[]) {
+      const matches = (id: string) => rows.some(row => row.id === id);
+      // Preserve the state reference when no checked deck needs pruning.
+      return ids.every(matches) ? ids : ids.filter(matches);
+    },
+    exportHref() {
+      const query = new URLSearchParams();
+      for (const key of comparisonFilterKeys) {
+        const value = filters?.[key];
+        if (value !== undefined) query.set(key, value);
+      }
+      for (const { id } of columns) query.append('column', id);
+      return `/api/export?${query}`;
+    },
   };
 }
 

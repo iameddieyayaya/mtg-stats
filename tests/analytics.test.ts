@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHmac, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteRows, filterRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, summarize, tagDetails } from '../lib/analytics';
+import { NextRequest } from 'next/server';
+import pg from 'pg';
+import { GET as exportEndpoint } from '../app/api/export/route';
+import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, summarize, tagDetails } from '../lib/analytics';
 import { comparisonCsv } from '../lib/comparison-csv';
 import { parseOwnerExport } from '../lib/owner-export';
+import { db } from '../lib/store';
 import { CARD_TYPES, COLORS, DEFAULT_MAPPINGS, DEFAULT_SCORING_RULES, DEVOTION_COLORS, TAG_COLUMNS, type Card, type Snapshot, type TrackedDeck } from '../lib/types';
 
 // Synthetic owner-format sample. This is not a Philthy_Mofo deck or a Sheet row.
@@ -190,9 +196,9 @@ test('filters scope every observation, while sorting cannot change totals, cover
     deck('blue', 45, ['U']), { ...deck('legacy', 99), isFavorite: false },
     { ...deck('paused', 50), paused: true }, { ...deck('different name', 80), strategy: 'Side project', importedSnapshot: { ...deck('different', 80).importedSnapshot!, name: 'Elsewhere' } },
   ], settings);
-  const filtered = filterRows(rows, { search: ' match ', color: 'R', status: 'Imported' });
+  const { rows: filtered } = comparisonModel(rows, { filters: { search: ' match ', color: 'R', status: 'Imported' } });
   assert.deepEqual(filtered.map(row => row.id), ['low', 'high', 'unknown']);
-  assert.deepEqual(filterRows(rows, { search: 'Side project' }).map(row => row.id), ['different name']);
+  assert.deepEqual(comparisonModel(rows, { filters: { search: 'Side project' } }).rows.map(row => row.id), ['different name']);
   const reversed = [...filtered].reverse();
   assert.deepEqual(summarize(reversed), summarize(filtered));
   assert.deepEqual(devotionDistribution(reversed), devotionDistribution(filtered));
@@ -340,35 +346,52 @@ test('mana averages weight copies, include actual land mana values, and exclude 
   assert.equal(missingType.values.mvWithoutLands, null);
 });
 
-test('a scoped comparison resolves dashboard and export metrics with the same coverage and raw means', () => {
-  function deck(id: string, price: number | null, manaValue: number | null, quantity: number, isFavorite = true) {
+function comparisonDecks() {
+  function deck(key: string, name: string, price: number | null, manaValue: number | null, quantity: number, colorIdentity: Snapshot['colorIdentity'] = ['R']) {
     const snapshot = { ...metricSnapshot([{
       ...metricCard('Fixture', quantity, price == null ? null : '{R}', 'Creature'), manaValue,
+      tags: price == null ? null : ['Removal-'],
       printing: { set: 'tst', collector: '1', finish: 'nonfoil' },
       ...(price === null ? {} : { priceUsd: { cents: price, asOf: '2026-11-28T00:00:00.000Z' } }),
-    }]), name: id } satisfies Snapshot;
-    return { ...tracked(null, snapshot), id, isFavorite };
+    }]), name, colorIdentity, tagScope: price == null ? null : 'deck' } satisfies Snapshot;
+    return { ...tracked(null, snapshot), id: key.repeat(22) };
   }
-  const rows = favoriteRows([
-    deck('In one', 125, 1, 3), deck('In two', 100, 2.125, 1), deck('In unknown', null, null, 1),
-    deck('Out', 333, 6, 2), deck('In nonfavorite', 333, 6, 2, false),
-  ], scoringSettings);
-  const filters = { search: 'in ', color: 'R', status: 'Synced' };
-  // The dashboard sends its resolved visible column IDs to the CSV adapter.
-  const view = comparisonModel(rows, { filters, extraColumns: ['mvWithLands', 'typeLand', 'syncStatus', 'devotionR'], selectedIds: ['In two', 'Out'] });
-  const exportView = comparisonModel(rows, { filters, columnIds: view.columns.map(column => column.id) });
-  assert.deepEqual(view.rows.map(row => row.id), ['In one', 'In two', 'In unknown']);
-  assert.deepEqual(view.selected.map(row => row.id), ['In two']);
-  assert.deepEqual(exportView.columns, view.columns);
-  assert.deepEqual(exportView.summary, view.summary);
-  assert.deepEqual(exportView.priceCoverage, view.priceCoverage);
-  assert.deepEqual(exportView.manaCoverage, view.manaCoverage);
-  assert.deepEqual(exportView.benchmark, view.benchmark);
-  assert.deepEqual(exportView.priceCoverage, { pricedCopies: 4, totalCopies: 5, partial: true, pricedDecks: 2, totalDecks: 3 });
-  assert.deepEqual(view.manaCoverage, { mvWithLands: 2, mvWithoutLands: 2 });
-  assert.equal(view.summary.price, 475);
-  assert.equal(view.summary.mvWithoutLands, 1.5625);
-  assert.equal(view.summary.mvWithLands, 1.5625);
+  const imported = deck('G', 'In imported', 333, 6, 2);
+  return [
+    deck('A', 'In one', 125, 1, 3), deck('B', 'In two', 100, 2.125, 1), deck('C', 'In unknown', null, null, 1),
+    deck('D', 'Out', 333, 6, 2), { ...deck('E', 'In nonfavorite', 333, 6, 2), isFavorite: false },
+    deck('F', 'In blue', 333, 6, 2, ['U']), { ...imported, importedSnapshot: imported.remoteSnapshot, remoteSnapshot: null },
+  ];
+}
+
+const comparisonFilters = { search: ' in ', color: 'R', status: 'Synced' };
+
+test('filtering clears excluded selections but benchmarks all matching Favorites', () => {
+  const decks = comparisonDecks();
+  const rows = favoriteRows(decks, scoringSettings);
+  const { search, ...broadFilters } = comparisonFilters;
+  const broad = comparisonModel(rows, { filters: broadFilters });
+  const selection = [decks[1].id, decks[3].id];
+  assert.deepEqual(broad.retainSelection(selection), selection);
+
+  const filtered = comparisonModel(rows, { filters: { ...broadFilters, search } });
+  const retained = filtered.retainSelection(selection);
+  assert.deepEqual(retained, [decks[1].id]);
+  assert.deepEqual(broad.retainSelection(retained), [decks[1].id]);
+  assert.deepEqual(filtered.rows.map(row => row.id), decks.slice(0, 3).map(deck => deck.id));
+  assert.equal(filtered.benchmark.sample, 3);
+  assert.deepEqual(filtered.benchmark.metrics.Removal, { known: 2, median: 1, min: 0.5, max: 1.5 });
+  assert.equal(filtered.benchmark.curve[1].median, 1.5);
+  assert.deepEqual(filtered.priceCoverage, { pricedCopies: 4, totalCopies: 5, partial: true, pricedDecks: 2, totalDecks: 3 });
+  assert.deepEqual(filtered.manaCoverage, { mvWithLands: 2, mvWithoutLands: 2 });
+  assert.equal(filtered.summary.price, 475);
+  assert.equal(filtered.summary.mvWithoutLands, 1.5625);
+  assert.equal(filtered.summary.mvWithLands, 1.5625);
+});
+
+test('CSV defaults and explicit columns preserve formatting and partial price coverage', () => {
+  const rows = favoriteRows(comparisonDecks(), scoringSettings);
+  const filters = comparisonFilters;
   assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithoutLands'] })), [
     '"Deck","Deck Price (USD)","Avg. Mana Value (Without Lands)"',
     '"In one","$3.75","1.00"',
@@ -387,4 +410,67 @@ test('a scoped comparison resolves dashboard and export metrics with the same co
     '"Known totals / MV means (combined deck price, not collection value)","Unavailable","$4.75 (partial; 4/5 copies priced)","1.56","4","0"',
     '',
   ].join('\r\n'));
+});
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+
+test('dashboard export link preserves filtered deck IDs, columns, totals and coverage through the CSV route', { skip: !databaseUrl && 'Set TEST_DATABASE_URL for PostgreSQL integration.' }, async t => {
+  assert.ok(databaseUrl);
+  const schema = `ledger_export_${randomUUID().replaceAll('-', '')}`;
+  const scoped = new URL(databaseUrl);
+  scoped.searchParams.set('options', `-c search_path=${schema}`);
+  const admin = new pg.Client({ connectionString: databaseUrl });
+  const originalEnv = process.env;
+  const key = randomUUID();
+  let pool: ReturnType<typeof db> | undefined;
+  await admin.connect();
+  t.after(async () => {
+    try {
+      await pool?.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      process.env = originalEnv;
+      await admin.end();
+    }
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  process.env = { ...originalEnv, DATABASE_URL: scoped.toString(), OWNER_KEY: key, DEMO_OWNER_PASSWORD: '' };
+  execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: process.env, stdio: 'pipe' });
+  pool = db();
+  const decks = comparisonDecks();
+  for (const deck of decks) {
+    await pool.query('INSERT INTO tracked_decks (id, is_favorite, remote_snapshot, imported_snapshot) VALUES ($1, $2, $3, $4)',
+      [deck.id, deck.isFavorite, deck.remoteSnapshot, deck.importedSnapshot]);
+  }
+  const view = comparisonModel(favoriteRows(decks, scoringSettings), {
+    filters: comparisonFilters, extraColumns: ['mvWithLands', 'typeLand', 'syncStatus', 'devotionR'],
+  });
+  const url = new URL(view.exportHref(), 'http://localhost');
+  assert.equal((await exportEndpoint(new NextRequest(url))).status, 401);
+  const expires = String(Math.floor(Date.now() / 1000) + 3600);
+  const mac = createHmac('sha256', key).update(`deck-ledger-owner-v1:${expires}`).digest('hex');
+  const response = await exportEndpoint(new NextRequest(url, { headers: { Cookie: `mtg_owner=${expires}.${mac}` } }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="deck-ledger-comparison.csv"');
+
+  // Fixtures use single-line cells. The CSV publishes names, so map them back to fixture IDs.
+  const [header, ...body] = (await response.text()).trimEnd().split('\r\n')
+    .map(line => Array.from(line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g), match => match[1].replaceAll('""', '"')));
+  const footer = body.pop()!;
+  assert.deepEqual(header, view.columns.map(column => column.label));
+  const idByName = new Map(decks.map(deck => [(deck.remoteSnapshot ?? deck.importedSnapshot)?.name, deck.id]));
+  assert.deepEqual(body.map(row => idByName.get(row[0])), view.rows.map(row => row.id));
+  assert.deepEqual(view.rows.map(row => row.id), decks.slice(0, 3).map(deck => deck.id));
+  const column = (id: string) => view.columns.findIndex(candidate => candidate.id === id);
+  const known = (id: string) => body.filter(row => row[column(id)] !== 'Unavailable').length;
+  assert.equal(known('price'), view.priceCoverage.pricedDecks);
+  assert.equal(body.length, view.priceCoverage.totalDecks);
+  assert.equal(known('mvWithLands'), view.manaCoverage.mvWithLands);
+  assert.equal(known('mvWithoutLands'), view.manaCoverage.mvWithoutLands);
+  assert.equal(footer[column('price')], '$4.75 (partial; 4/5 copies priced)');
+  assert.equal(footer[column('mvWithLands')], '1.56');
+  assert.equal(footer[column('mvWithoutLands')], '1.56');
+  assert.equal(footer[column('Removal')], '2');
+  assert.equal(footer[column('devotionR')], '4');
+  assert.equal(footer[column('typeLand')], '0');
 });

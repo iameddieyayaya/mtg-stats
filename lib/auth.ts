@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
+import type { NextRequest } from 'next/server';
 
 const SESSION = 'mtg_owner';
 const SESSION_SECONDS = 12 * 60 * 60;
@@ -42,10 +43,10 @@ export async function logout() {
   (await cookies()).delete(SESSION);
 }
 
-export async function sessionRole() {
+export async function sessionRole(request?: NextRequest) {
   const mode = loginMode();
   const key = configuredSecret('OWNER_KEY');
-  const token = (await cookies()).get(SESSION)?.value;
+  const token = (request?.cookies ?? await cookies()).get(SESSION)?.value;
   if (!key || !token || !/^\d{1,12}\.[0-9a-f]{64}$/.test(token)) return null;
   const [expires, mac] = token.split('.');
   return Number(expires) > Date.now() / 1000 && equal(mac, signature(expires, key, mode)) ? mode : null;

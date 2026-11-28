@@ -131,7 +131,7 @@ The profile URL returns an array of `{ "id": "<22-character deck ID>", "name": "
 
 Search (name or strategy), commander color identity, and sync status filter the favorite set. **Favorites overview** shows the combined deck price, the unweighted mean of known per-deck mana averages excluding lands, and median primary-deck land copies. The mana devotion pie shows the share of known mana symbols from decks with complete costs, not commander color identity. **Typical mana curve** shows the median copy count per mana-value bin, excluding lands, for matching decks with complete curves.
 
-Combined deck price counts shared copies in each deck; it is not collection value. Incomplete priced-copy coverage is labeled partial. Role heatmaps compare with the filtered median, not deck quality. Selecting 2–4 favorites compares them against all matching favorites without changing the overview or totals.
+Combined deck price counts shared copies in each deck; it is not collection value. Incomplete priced-copy coverage is labeled partial. Role heatmaps compare with the filtered median, not deck quality. Selecting 2–4 favorites compares them against all matching favorites without changing the overview or totals. If a filter hides a checked deck, it clears that deck’s selection.
 
 The default table and unparameterized CSV show deck name, identity, price, mana value without lands, and the core role scores and counts. **More columns** adds snapshot details, mana value with lands, advanced tags, devotion, and card types. **Export CSV** uses the active filters and visible columns; sorting does not change the export or any summary.
 
@@ -143,4 +143,4 @@ npm run build
 TEST_DATABASE_URL=postgresql://localhost/deck_ledger_test npm test
 ```
 
-Use a disposable PostgreSQL database for the integration test. It creates and drops its own isolated schema, verifies migration defaults and snapshot preservation, authenticates a scheduler tick, and exercises a synthetic approved HTTP feed; it never calls Moxfield. Without `TEST_DATABASE_URL`, the PostgreSQL integration test is skipped.
+Use a disposable PostgreSQL database for integration tests. Each creates and drops its own isolated schema. The sync test verifies migration defaults, snapshot preservation, and scheduler authentication with a synthetic approved feed; it never calls Moxfield. The export test sends the dashboard’s filtered CSV request through the real route and checks rows, columns, totals, and coverage. Without `TEST_DATABASE_URL`, both PostgreSQL integration tests are skipped.

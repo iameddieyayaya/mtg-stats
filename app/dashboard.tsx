@@ -1,9 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { COLUMNS, CURVE_BINS, SYNC_STATUSES, comparisonModel, devotionDistribution, displayValue, filterRows, heatBand, type AnalyticsRow, type ComparisonModel, type MetricStats } from '../lib/analytics';
+import { COLUMNS, CURVE_BINS, SYNC_STATUSES, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type ComparisonModel, type MetricStats } from '../lib/analytics';
 import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
@@ -73,7 +73,7 @@ function DeckMetric({ row, column }: { row: AnalyticsRow; column: Column }) {
   return value == null ? <Missing /> : displayValue(id, value);
 }
 
-function FavoritesOverview({ rows, summary, benchmark, priceCoverage, manaCoverage }: Pick<ComparisonModel, 'rows' | 'summary' | 'benchmark' | 'priceCoverage' | 'manaCoverage'>) {
+const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, benchmark, priceCoverage, manaCoverage }: Pick<ComparisonModel, 'rows' | 'summary' | 'benchmark' | 'priceCoverage' | 'manaCoverage'>) {
   const { known, symbols, colors } = useMemo(() => devotionDistribution(rows), [rows]);
   const land = benchmark.metrics.typeLand;
   let end = 0;
@@ -125,7 +125,7 @@ function FavoritesOverview({ rows, summary, benchmark, priceCoverage, manaCovera
       </section>
     </div>}
   </section>;
-}
+});
 
 function TypicalManaCurve({ curve, sample }: ComparisonModel['benchmark']) {
   const { known } = curve[0];
@@ -189,30 +189,23 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
   const [extraColumns, setExtraColumns] = useState<string[]>([]);
   const model = useMemo(() => comparisonModel(data.rows, { filters, extraColumns }), [data.rows, filters, extraColumns]);
   const { rows, columns, summary, benchmark, priceCoverage, manaCoverage } = model;
+  const csvHref = useMemo(() => model.exportHref(), [model]);
   const metrics = columns.slice(1);
   const grouped = groups.map(group => ({ group, span: metrics.filter(column => column.group === group).length })).filter(({ span }) => span > 0);
   const roles = columns.filter(column => column.group === 'Moxfield Tags');
   const table = useReactTable({ data: rows, columns: columnDefinitions, state: { sorting }, onSortingChange: setSorting, enableMultiSort: false, getCoreRowModel: core, getSortedRowModel: sorted, getRowId: row => row.id });
   const sortedRows = table.getRowModel().rows;
-  const resolvedSelectedIds = new Set(selectedIds);
+  const retainedIds = model.retainSelection(selectedIds);
+  // Clear excluded checks from state so widening a filter doesn't restore them.
+  if (retainedIds !== selectedIds) setSelectedIds(retainedIds);
+  const resolvedSelectedIds = new Set(retainedIds);
   const selected = sortedRows.filter(row => resolvedSelectedIds.has(row.id)).map(row => row.original);
   const activeCount = data.decks.filter(deck => deck.isFavorite && !deck.paused).length;
   const { discovery } = data;
 
-  function changeFilters(next: typeof filters) {
-    if (selectedIds.length) {
-      setSelectedIds(filterRows(data.rows, next).filter(row => selectedIds.includes(row.id)).map(row => row.id));
-    }
-    setFilters(next);
-  }
-
   function toggleSelection(id: string) {
-    const visibleSelection = selected.map(row => row.id);
-    setSelectedIds(visibleSelection.includes(id) ? visibleSelection.filter(value => value !== id) : [...visibleSelection, id]);
+    setSelectedIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
   }
-
-  const csv = new URLSearchParams(filters);
-  for (const column of columns) csv.append('column', column.id);
 
   return <>
     <a className="skip-link" href="#comparison">Skip to deck comparison</a>
@@ -234,22 +227,22 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
         <span><strong>{data.rows.length}</strong> favorites{discovery && <> · <strong>{activeCount}</strong> unpaused · {data.decks.length} tracked</>}</span>
       </div>
       <section className="filter-bar" aria-label="Filter favorite decks">
-        <label className="search-filter">Search favorites<input type="search" placeholder="Deck name or strategy" value={filters.search} onChange={event => changeFilters({ ...filters, search: event.target.value })} /></label>
-        <label>Commander color identity<select value={filters.color} onChange={event => changeFilters({ ...filters, color: event.target.value })}>
+        <label className="search-filter">Search favorites<input type="search" placeholder="Deck name or strategy" value={filters.search} onChange={event => setFilters({ ...filters, search: event.target.value })} /></label>
+        <label>Commander color identity<select value={filters.color} onChange={event => setFilters({ ...filters, color: event.target.value })}>
           <option value="">All identities</option>{COLORS.map(color => <option key={color} value={color}>Includes {COLOR_NAMES[color]}</option>)}<option value="C">Colorless</option><option value="unknown">Unavailable</option>
         </select></label>
-        <label>Sync status<select value={filters.status} onChange={event => changeFilters({ ...filters, status: event.target.value })}>
+        <label>Sync status<select value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}>
           <option value="">All statuses</option>{SYNC_STATUSES.map(status => <option key={status}>{status}</option>)}
         </select></label>
-        {(filters.search || filters.color || filters.status) && <button type="button" className="button-secondary button-small" onClick={() => changeFilters({ search: '', color: '', status: '' })}>Reset filters</button>}
+        {(filters.search || filters.color || filters.status) && <button type="button" className="button-secondary button-small" onClick={() => setFilters({ search: '', color: '', status: '' })}>Reset filters</button>}
       </section>
-      <FavoritesOverview {...model} />
+      <FavoritesOverview rows={rows} summary={summary} benchmark={benchmark} priceCoverage={priceCoverage} manaCoverage={manaCoverage} />
       <section className="panel comparison-panel" id="comparison" aria-labelledby="comparison-title">
         <div className="section-heading comparison-heading">
           <div><h2 id="comparison-title">Favorite decks <span className="count-badge" aria-live="polite">{rows.length} / {data.rows.length}</span></h2><p className="small muted"><span aria-hidden="true">↔ </span>Scroll or sort columns · Select 2–4 decks to compare</p></div>
           <div className="table-actions">
             {selected.length > 0 && <a href="#selected-comparison" className="button button-secondary button-small">Compare {selected.length}/4 ↓</a>}
-            <a className="button button-secondary button-small" href={`/api/export?${csv}`}>Export CSV <span aria-hidden="true">↓</span></a>
+            <a className="button button-secondary button-small" href={csvHref}>Export CSV <span aria-hidden="true">↓</span></a>
             <details className="column-picker"><summary className="button button-secondary button-small">More columns</summary>
               <div className="column-options">{optionalGroups.map(({ group, columns }) => <fieldset key={group}>
                 <legend>{groupTitles[group]}</legend>
