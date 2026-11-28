@@ -14,20 +14,25 @@ function equal(left: string, right: string) {
   return timingSafeEqual(digest(left), digest(right));
 }
 
-function signature(expires: string, key: string) {
-  return createHmac('sha256', key).update(`deck-ledger-owner-v1:${expires}`).digest('hex');
+function signature(expires: string, key: string, mode: 'owner' | 'demo') {
+  return createHmac('sha256', key).update(`deck-ledger-${mode}-v1:${expires}`).digest('hex');
 }
 
 export function loginConfigured() {
   return Boolean(configuredSecret('OWNER_KEY'));
 }
 
-export async function login(key: string) {
-  const expected = configuredSecret('OWNER_KEY');
-  const demo = process.env.NODE_ENV === 'development' ? process.env.DEMO_OWNER_PASSWORD : undefined;
-  if (!expected || (!equal(key, expected) && !(demo && equal(key, demo)))) return false;
+export function loginMode() {
+  return process.env.DEMO_OWNER_PASSWORD ? 'demo' : 'owner';
+}
+
+export async function login(password: string) {
+  const signingKey = configuredSecret('OWNER_KEY');
+  const mode = loginMode();
+  const expected = mode === 'demo' ? process.env.DEMO_OWNER_PASSWORD : signingKey;
+  if (!signingKey || !expected || !equal(password, expected)) return false;
   const expires = String(Math.floor(Date.now() / 1000) + SESSION_SECONDS);
-  (await cookies()).set(SESSION, `${expires}.${signature(expires, expected)}`, {
+  (await cookies()).set(SESSION, `${expires}.${signature(expires, signingKey, mode)}`, {
     httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: SESSION_SECONDS, path: '/',
   });
   return true;
@@ -37,12 +42,13 @@ export async function logout() {
   (await cookies()).delete(SESSION);
 }
 
-export async function isOwner() {
+export async function sessionRole() {
+  const mode = loginMode();
   const key = configuredSecret('OWNER_KEY');
   const token = (await cookies()).get(SESSION)?.value;
-  if (!key || !token || !/^\d{1,12}\.[0-9a-f]{64}$/.test(token)) return false;
+  if (!key || !token || !/^\d{1,12}\.[0-9a-f]{64}$/.test(token)) return null;
   const [expires, mac] = token.split('.');
-  return Number(expires) > Date.now() / 1000 && equal(mac, signature(expires, key));
+  return Number(expires) > Date.now() / 1000 && equal(mac, signature(expires, key, mode)) ? mode : null;
 }
 
 export function isScheduler(authorization: string | null) {

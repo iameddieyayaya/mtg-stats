@@ -6,12 +6,12 @@ A private comparison workspace for owned decks from [Philthy_Mofo’s Moxfield F
 
 Connect the GitHub repository to a Node.js 22+ web host that serves **HTTPS**. Create a **separate, empty PostgreSQL 14+ database** for the demo. Do not copy your local `.env`, database, or saved Favorites to the host.
 
-1. Set `DATABASE_URL` to the demo database URL and `OWNER_KEY` to a fresh secret from `openssl rand -hex 32`. Leave `MOXFIELD_*`, `SYNC_CRON_KEY`, and `DEMO_OWNER_PASSWORD` unset; no sync worker is needed.
+1. Set `DATABASE_URL` to the demo database URL, `OWNER_KEY` to a fresh secret from `openssl rand -hex 32`, and `DEMO_OWNER_PASSWORD` to the password visitors will use. On Vercel, set all three in the environment you deploy to (Preview or Production), then redeploy. Leave `MOXFIELD_*` and `SYNC_CRON_KEY` unset; no sync worker is needed.
 2. Set the **build command** to `npm ci --include=dev && npm run build`.
 3. Run `npm run migrate && npm run demo:seed` once as a **release command** or in a host shell with the same environment. The seed creates three illustrative Favorites with tagged cards and turns off scheduled refresh. It refuses a roster with non-demo decks and leaves existing demo decks unchanged on rerun. It uses Scryfall only for printing metadata and current quotes; missing quotes are never invented.
 4. Set the **start command** to `npm start`. Next.js uses the host's `PORT` when provided. Wait for the HTTPS URL, sign in, and check the three **Demo** Favorites, a score breakdown, and **Export CSV**.
 
-Share the HTTPS URL and the **demo-only** owner key separately. The key grants full editing access to this disposable demo; it is not a read-only viewer credential.
+Share the HTTPS URL and the demo password. Demo visitors can compare saved Favorites, open deck breakdowns, and export CSV, but cannot edit or sync. Never share `OWNER_KEY`: it signs sessions and is not accepted at sign-in while `DEMO_OWNER_PASSWORD` is set.
 
 ## Run it
 
@@ -29,7 +29,7 @@ npm run dev
 
 Open `http://127.0.0.1:3000` and sign in with `OWNER_KEY`. In production run `npm run build` then `npm start` behind HTTPS (the owner cookie is Secure in production). Keep `.env` private. Back up PostgreSQL and pause the scheduler before upgrades. Run `npm run migrate` before starting the new app and sync worker. Migrations are transactional and applied once. Migration `003_favorite_decks.sql` adds `is_favorite` defaulting to `false`; it does not rewrite or delete snapshots. To roll back the application, stop the new app and worker and leave the column intact. An older worker ignores favorite membership, so leave it stopped if the restriction must remain in force.
 
-For a local demo, set `DEMO_OWNER_PASSWORD` in `.env` and restart `npm run dev`. The development server listens on loopback by default. Keep `OWNER_KEY` strong: it still signs sessions, and production ignores `DEMO_OWNER_PASSWORD`.
+For a local read-only demo, set `DEMO_OWNER_PASSWORD` in `.env` and restart `npm run dev`. Unset it and restart to return to owner sign-in. `OWNER_KEY` must stay configured in either mode, and switching modes invalidates existing sessions from the other mode.
 
 ### Local PostgreSQL with Docker
 

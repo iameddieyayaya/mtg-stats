@@ -1,10 +1,10 @@
 import { comparisonModel, favoriteRows } from '@/lib/analytics';
 import { comparisonCsv } from '@/lib/comparison-csv';
-import { isOwner } from '@/lib/auth';
+import { sessionRole } from '@/lib/auth';
 import { getSettings, listTracked } from '@/lib/store';
 
 export async function GET(request: Request) {
-  if (!await isOwner()) return new Response('Unauthorized', { status: 401 });
+  if (!await sessionRole()) return new Response('Unauthorized', { status: 401 });
   const [decks, { settings }] = await Promise.all([listTracked(), getSettings()]);
   const query = new URL(request.url).searchParams;
   const model = comparisonModel(favoriteRows(decks, settings), {

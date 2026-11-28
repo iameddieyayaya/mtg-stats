@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { isOwner, login, logout } from '@/lib/auth';
+import { login, loginMode, logout, sessionRole } from '@/lib/auth';
 import { parseOwnerExport } from '@/lib/owner-export';
 import { enrichCardMetadata } from '@/lib/card-metadata';
 import { saveScoringForm } from '@/lib/scoring-rules';
@@ -33,14 +33,14 @@ export async function mutate(form: FormData): Promise<void> {
   const op = field(form, 'op');
   if (op === 'login') {
     const key = field(form, 'key');
-    if (key.length > 512 || !await login(key)) feedback('/', 'error', 'Invalid owner key.');
+    if (key.length > 512 || !await login(key)) feedback('/', 'error', loginMode() === 'demo' ? 'Invalid demo password.' : 'Invalid owner key.');
     redirect('/');
   }
-  if (!await isOwner()) redirect('/');
   if (op === 'logout') {
     await logout();
     redirect('/');
   }
+  if (await sessionRole() !== 'owner') redirect('/');
 
   const id = field(form, 'id');
   const detail = op === 'strategy' || op === 'import' || (op === 'refresh' && field(form, 'detail') === 'yes');

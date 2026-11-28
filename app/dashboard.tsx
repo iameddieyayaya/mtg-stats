@@ -7,7 +7,7 @@ import { COLUMNS, CURVE_BINS, SYNC_STATUSES, comparisonModel, devotionDistributi
 import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
-type DashboardProps = { data: ManagementData & { rows: AnalyticsRow[] }; notice?: string; error?: string };
+type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; discovery: ManagementData['discovery'] | null }; notice?: string; error?: string };
 type Column = typeof COLUMNS[number];
 const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   id: column.id,
@@ -140,6 +140,7 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
   const resolvedSelectedIds = new Set(model.selected.map(row => row.id));
   const selected = sortedRows.filter(row => resolvedSelectedIds.has(row.id)).map(row => row.original);
   const activeCount = data.decks.filter(deck => deck.isFavorite && !deck.paused).length;
+  const { discovery } = data;
 
   function changeFilters(next: typeof filters) {
     const nextModel = comparisonModel(data.rows, { filters: next, extraColumns, selectedIds });
@@ -166,13 +167,13 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
     <main className="shell dashboard">
       <section className="page-heading" aria-labelledby="page-title">
         <div><p className="eyebrow">Moxfield / Favorites</p><h1 id="page-title">Deck comparison</h1><p className="lede">Read your favorites side by side, from mana pips to the roles you tag.</p></div>
-        <div className="heading-actions"><button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Add deck</button><button type="button" className="button-secondary" aria-haspopup="dialog" onClick={() => setView('roster')}>Manage favorites</button><Operation op="sync" className="button-secondary" disabled={!data.source.refresh || !activeCount}>Sync now</Operation></div>
+        {discovery && <div className="heading-actions"><button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Add deck</button><button type="button" className="button-secondary" aria-haspopup="dialog" onClick={() => setView('roster')}>Manage favorites</button><Operation op="sync" className="button-secondary" disabled={!data.source.refresh || !activeCount}>Sync now</Operation></div>}
       </section>
       {!view && <Feedback notice={notice} error={error} />}
       <div className="source-strip">
-        <span><i className={`status-dot${data.source.refresh ? ' is-live' : ''}`} aria-hidden="true" />{data.source.refresh ? 'Approved refresh available' : 'Refresh unavailable · saved snapshots only'}</span>
+        <span><i className={`status-dot${discovery && data.source.refresh ? ' is-live' : ''}`} aria-hidden="true" />{!discovery ? 'Read-only demo · saved snapshots' : data.source.refresh ? 'Approved refresh available' : 'Refresh unavailable · saved snapshots only'}</span>
         <span>Last successful sync <strong>{timestamp(data.settings.lastSuccess)}</strong></span>
-        <span><strong>{data.rows.length}</strong> favorites · <strong>{activeCount}</strong> unpaused · {data.decks.length} tracked</span>
+        <span><strong>{data.rows.length}</strong> favorites{discovery && <> · <strong>{activeCount}</strong> unpaused · {data.decks.length} tracked</>}</span>
       </div>
       <section className="filter-bar" aria-label="Filter favorite decks">
         <label className="search-filter">Search favorites<input type="search" placeholder="Deck name or strategy" value={filters.search} onChange={event => changeFilters({ ...filters, search: event.target.value })} /></label>
@@ -236,8 +237,8 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
           </table>
         </div> : <div className="empty-state">
           <h3>{data.rows.length ? 'No favorites match these filters.' : 'No favorites yet.'}</h3>
-          <p>{data.rows.length ? 'Change your search or clear filters to see more decks.' : `Copy owned deck URLs from ${PROFILE}’s Moxfield Favorites. Tracked decks are not favorites until you choose them.`}</p>
-          {!data.rows.length && <button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Paste Favorites URLs</button>}
+          <p>{data.rows.length ? 'Change your search or clear filters to see more decks.' : discovery ? `Copy owned deck URLs from ${PROFILE}’s Moxfield Favorites. Tracked decks are not favorites until you choose them.` : 'No saved Favorites are available in this demo.'}</p>
+          {discovery && !data.rows.length && <button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Paste Favorites URLs</button>}
         </div>}
         {rows.length > 0 && <RoleLegend roles={roles} metrics={benchmark.metrics} sample={benchmark.sample} />}
         {rows.length > 0 && <div className="table-notes" aria-label="Price and mana value coverage">
@@ -248,6 +249,6 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
       {selected.length > 0 && <SelectedComparison selected={selected} roles={roles} benchmark={benchmark} clear={() => setSelectedIds([])} />}
       <aside className="metric-method" aria-label="Metric methods"><strong>How the numbers work</strong><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Total, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></aside>
     </main>
-    {view && <ManagementDrawer data={data} view={view} onView={setView} onClose={() => setView(null)} notice={notice} error={error} />}
+    {view && discovery && <ManagementDrawer data={{ ...data, discovery }} view={view} onView={setView} onClose={() => setView(null)} notice={notice} error={error} />}
   </>;
 }

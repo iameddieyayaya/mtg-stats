@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { CURVE_BINS, activeSnapshot, manaDetails, priceDetails, scoreFormula, tagDetails } from '@/lib/analytics';
-import { isOwner } from '@/lib/auth';
+import { sessionRole } from '@/lib/auth';
 import { getSettings, getTracked, isDeckId } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
 import { BOARDS, BOARD_NAMES, DEMO_DECK_PREFIX, SCORE_LABELS, TAG_COLUMNS, deckLabel, deckUrl, isScoredRole, type Card } from '@/lib/types';
@@ -26,11 +26,12 @@ function averageText(value: number | null | undefined) {
 }
 
 export default async function Detail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ notice?: string; error?: string; tag?: string; score?: string; mv?: string }> }) {
-  if (!await isOwner()) redirect('/');
+  const role = await sessionRole();
+  if (!role) redirect('/');
   const [{ id }, flash] = await Promise.all([params, searchParams]);
   if (!isDeckId(id)) notFound();
   const [deck, { settings }] = await Promise.all([getTracked(id), getSettings()]);
-  if (!deck) notFound();
+  if (!deck || (role === 'demo' && !deck.isFavorite)) notFound();
   const demo = id.startsWith(DEMO_DECK_PREFIX);
   const label = deckLabel(deck);
   const snapshot = activeSnapshot(deck);
@@ -117,7 +118,7 @@ export default async function Detail({ params, searchParams }: { params: Promise
             })}
           </div>
         </section>
-        <section className={styles.panel} aria-labelledby="manage-title">
+        {role === 'owner' && <section className={styles.panel} aria-labelledby="manage-title">
           <div className={styles.eyebrow}>02 / DECK SOURCE</div>
           <h2 id="manage-title">Snapshot controls</h2>
           <form action={mutate} className={styles.form}>
@@ -142,7 +143,7 @@ export default async function Detail({ params, searchParams }: { params: Promise
             <label>Scope of captured tags<select name="scope"><option value="unknown">Not established</option><option value="deck">Deck-specific</option><option value="global">Owner global</option><option value="mixed">Both</option></select></label>
             <button className={styles.primary}>Save export</button>
           </form>
-        </section>
+        </section>}
       </div>
       <section className={styles.panel} aria-labelledby="boards-title">
         <div className={styles.eyebrow}>03 / BOARD INVENTORY</div>
