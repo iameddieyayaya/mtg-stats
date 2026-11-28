@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { NextRequest } from 'next/server';
 import pg from 'pg';
 import { GET as exportEndpoint } from '../app/api/export/route';
-import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, summarize, tagDetails } from '../lib/analytics';
+import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, colorLeaders, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, summarize, tagDetails } from '../lib/analytics';
 import { comparisonCsv } from '../lib/comparison-csv';
 import { parseOwnerExport } from '../lib/owner-export';
 import { db } from '../lib/store';
@@ -94,9 +94,12 @@ function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'
 }
 
 test('verified metric columns replace the ambiguous sheet breakdown and spotlight tags', () => {
-  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Plan', 'Flavor']);
+  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor']);
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Devotion').map(column => column.id), DEVOTION_COLORS.map(color => `devotion${color}`));
-  assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(column => column.id), CARD_TYPES.map(type => `type${type}`));
+  assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(({ id, label }) => [id, label]), [
+    ['typeCreature', 'Creatures'], ['typeInstant', 'Instants'], ['typeSorcery', 'Sorceries'],
+    ['typeArtifact', 'Artifacts'], ['typeEnchantment', 'Enchantments'], ['typeLand', 'Lands'],
+  ]);
   assert.ok(!COLUMNS.some(column => column.id === 'cardBreakdown'));
 });
 
@@ -165,24 +168,54 @@ test('only complete primary boards yield metrics, including complete empty or co
   assert.equal(combined.values.typeCreature, 3);
 });
 
-test('totals and devotion distribution omit missing observations without claiming full coverage', () => {
-  const known = analyticsRow(tracked(metricSnapshot([metricCard('Known', 2, '{W/U}{G/P}{C}', 'Artifact Creature')])), settings);
+test('median counts retain verified zeros and omit missing observations; the pie still sums pips', () => {
+  const known = analyticsRow(tracked(metricSnapshot([metricCard('Known', 3, '{W/U}{G/P}{C}', 'Artifact Creature')])), settings);
   const zero = analyticsRow(tracked(metricSnapshot([metricCard('Zero', 3, '', 'Land')])), settings);
   const unknown = analyticsRow(tracked(metricSnapshot([metricCard('Unknown cost and type', 1, null, null)])), settings);
-  const totals = summarize([known, zero, unknown]);
-  assert.deepEqual(DEVOTION_COLORS.map(color => totals[`devotion${color}`]), [2, 2, 0, 0, 2, 2]);
-  assert.equal(totals.typeCreature, 2);
-  assert.equal(totals.typeLand, 3);
-  assert.equal(totals.Removal, null);
+  const model = comparisonModel([known, zero, unknown]);
+  const { summary, benchmark } = model;
+  assert.deepEqual(DEVOTION_COLORS.map(color => summary[`devotion${color}`]), [1.5, 1.5, 0, 0, 1.5, 1.5]);
+  assert.equal(summary.typeCreature, 1.5);
+  assert.equal(summary.typeArtifact, 1.5);
+  assert.equal(summary.typeLand, 1.5);
+  assert.equal(summary.Removal, null);
+  assert.deepEqual(benchmark.metrics.typeCreature, { known: 2, min: 0, max: 3, median: 1.5 });
+  assert.deepEqual(benchmark.metrics.devotionC, benchmark.metrics.typeCreature);
+  assert.equal(heatBand(3, benchmark.metrics.typeCreature), 2);
+  assert.equal(heatBand(0, benchmark.metrics.typeCreature), -2);
+  assert.equal(heatBand(0, benchmark.metrics.devotionB), 0);
   const distribution = devotionDistribution([known, zero, unknown]);
   assert.equal(distribution.known, 2);
-  assert.equal(distribution.symbols, 8);
+  assert.equal(distribution.symbols, 12);
   assert.deepEqual(distribution.colors.map(color => color.percent), [25, 25, 0, 0, 25, 25]);
   assert.equal(devotionDistribution([zero]).colors[0].percent, null);
   assert.equal(summarize([]).devotionW, null);
   const csv = comparisonCsv(comparisonModel([known, unknown], { columnIds: ['devotionW'] }));
   assert.match(csv, /^"Deck","W Devotion"/);
   assert.doesNotMatch(csv, /Artifact|Rank/);
+});
+
+test('color leaders use exact shares from matching Favorites, not raw pip counts or colorless pips', () => {
+  function deck(id: string, name: string, cards: Card[], isFavorite = true): TrackedDeck {
+    return { ...tracked({ ...metricSnapshot(cards), name }), id, isFavorite };
+  }
+  const rows = favoriteRows([
+    deck('share', 'Share leader', [metricCard('Blue', 3, '{U}{C}{C}', 'Creature'), metricCard('Red', 1, '{R}', 'Creature')]),
+    deck('tie', 'Tied share', [metricCard('Blue', 6, '{U}', 'Creature'), metricCard('Red', 2, '{R}', 'Creature')]),
+    deck('raw', 'Raw pips', [metricCard('Blue', 8, '{U}', 'Creature'), metricCard('Red', 8, '{R}', 'Creature')]),
+    deck('unknown', 'Incomplete', [metricCard('Blue', 20, '{U}', 'Creature'), metricCard('Unknown', 1, null, 'Creature')]),
+    deck('colorless', 'Colorless', [metricCard('Colorless', 12, '{C}', 'Creature')]),
+    deck('nonfavorite', 'Nonfavorite', [metricCard('Blue', 12, '{U}', 'Creature')], false),
+  ], settings);
+  const leaders = (search?: string) => colorLeaders(comparisonModel(rows, { filters: { search } }).rows);
+  const [white, blue, black, red, green] = leaders();
+  assert.deepEqual([white.color, blue.color, black.color, red.color, green.color], ['W', 'U', 'B', 'R', 'G']);
+  assert.deepEqual(blue.decks.map(({ id, pips, coloredPips }) => [id, pips, coloredPips]), [['share', 3, 4], ['tie', 6, 8]]);
+  assert.deepEqual(red.decks.map(({ id }) => id), ['raw']);
+  assert.deepEqual([white.decks, black.decks, green.decks], [[], [], []]);
+  assert.equal(rows.find(row => row.id === 'raw')?.values.devotionU, 8);
+  assert.deepEqual(leaders('raw')[1].decks.map(({ id, pips, coloredPips }) => [id, pips, coloredPips]), [['raw', 8, 16]]);
+  assert.deepEqual(leaders('colorless')[1].decks, []);
 });
 
 test('filters scope every observation, while sorting cannot change totals, coverage, or benchmark medians', () => {
@@ -205,7 +238,7 @@ test('filters scope every observation, while sorting cannot change totals, cover
   assert.deepEqual(comparisonBenchmark(reversed), comparisonBenchmark(filtered));
   assert.equal(summarize(filtered).mvWithLands, 2);
   assert.equal(summarize(filtered).mvWithoutLands, 2);
-  assert.equal(summarize(filtered).Removal, 8);
+  assert.equal(summarize(filtered).Removal, 4);
   assert.equal(devotionDistribution(filtered).symbols, 8);
   const benchmark = comparisonBenchmark(filtered);
   assert.equal(benchmark.sample, 3);
@@ -259,7 +292,49 @@ test('saved Huatli contribution quantities produce exact half-point scores and r
   assert.equal(summarize([rows[0], rows[2]])['Card Draw'], 15.5);
   assert.deepEqual(metricStats(rows, 'Card Draw'), { known: 2, median: 8, min: 0.5, max: 15.5 });
   const csv = comparisonCsv(comparisonModel(rows, { columnIds: ['Card Draw'] }));
-  assert.equal(csv, '"Deck","Draw pts"\r\n"Metadata fixture","15.5"\r\n"Metadata fixture","0.5"\r\n"Deck AAAAAAAAAAAAAAAAAAAAAA","Unavailable"\r\n"Known totals / MV means","16"\r\n');
+  assert.equal(csv, '"Deck","Draw pts"\r\n"Metadata fixture","15.5"\r\n"Metadata fixture","0.5"\r\n"Deck AAAAAAAAAAAAAAAAAAAAAA","Unavailable"\r\n"Median counts and scores","8"\r\n');
+});
+
+test('Win Cons scores 3 full and 5 half-weight copies as 5.5 points', () => {
+  function deck(id: string, name: string, cards: Card[]) {
+    return { ...tracked({ ...metricSnapshot(cards), name, tagScope: 'deck' }), id };
+  }
+  const featured = deck('featured', 'Match featured', [
+    taggedCard('Full weight', 3, ['  wIn cOn  ']),
+    taggedCard('Half weight', 5, ['WIN CON-'], 'commander'),
+    taggedCard('Not a full match', 20, ['Win Con Extra', 'Win Con--']),
+    taggedCard('Outside primary deck', 9, ['Win Con'], 'sideboard'),
+  ]);
+  const overlap = tagDetails(deck('overlap', 'Overlap fixture', [
+    taggedCard('Both tags', 2, ['Win Con-', 'WIN CON']),
+  ]), scoringSettings).columns['Win Cons'];
+  assert.equal(overlap.value, 2);
+  const [both] = overlap.cards;
+  assert.equal(both.conflict, true);
+  assert.deepEqual(both.matched, [{ tag: 'Win Con-', weight: 0.5 }, { tag: 'WIN CON', weight: 1 }]);
+  assert.deepEqual(both.chosen, { tag: 'WIN CON', weight: 1 });
+  assert.equal(both.contribution, 2);
+
+  const breakdown = tagDetails(featured, scoringSettings).columns['Win Cons'];
+  assert.equal(breakdown.value, 5.5);
+  assert.equal(scoreFormula(breakdown), '(3 × 1) + (5 × 0.5) = 5.5');
+  const rows = favoriteRows([
+    featured,
+    deck('zero', 'Match zero', [taggedCard('Unrelated tag', 1, ['Win Conditions'])]),
+    deck('unknown', 'Match unknown', [taggedCard('Unknown tags', 1, null)]),
+    deck('excluded', 'Outside filter', [taggedCard('Full weight', 10, ['Win Con'])]),
+  ], scoringSettings);
+  const model = comparisonModel(rows, { filters: { search: 'match' }, columnIds: ['Win Cons'] });
+  assert.deepEqual(model.rows.map(row => row.values['Win Cons']), [5.5, 0, null]);
+  assert.deepEqual(model.benchmark.metrics['Win Cons'], { known: 2, min: 0, max: 5.5, median: 2.75 });
+  assert.equal(comparisonCsv(model), [
+    '"Deck","Win Cons"',
+    '"Match featured","5.5"',
+    '"Match zero","0"',
+    '"Match unknown","Unavailable"',
+    '"Median counts and scores","2.75"',
+    '',
+  ].join('\r\n'));
 });
 
 test('Plan and Flavor count prefixed tags once per copy without changing exact-tag scoring', () => {
@@ -350,7 +425,7 @@ function comparisonDecks() {
   function deck(key: string, name: string, price: number | null, manaValue: number | null, quantity: number, colorIdentity: Snapshot['colorIdentity'] = ['R']) {
     const snapshot = { ...metricSnapshot([{
       ...metricCard('Fixture', quantity, price == null ? null : '{R}', 'Creature'), manaValue,
-      tags: price == null ? null : ['Removal-'],
+      tags: price == null ? null : ['Removal-', 'P-Exile', 'F-Blink', key === 'B' ? 'Win Con-' : 'Win Con'],
       printing: { set: 'tst', collector: '1', finish: 'nonfoil' },
       ...(price === null ? {} : { priceUsd: { cents: price, asOf: '2026-11-28T00:00:00.000Z' } }),
     }]), name, colorIdentity, tagScope: price == null ? null : 'deck' } satisfies Snapshot;
@@ -384,6 +459,8 @@ test('filtering clears excluded selections but benchmarks all matching Favorites
   assert.equal(filtered.benchmark.curve[1].median, 1.5);
   assert.deepEqual(filtered.priceCoverage, { pricedCopies: 4, totalCopies: 5, partial: true, pricedDecks: 2, totalDecks: 3 });
   assert.deepEqual(filtered.manaCoverage, { mvWithLands: 2, mvWithoutLands: 2 });
+  assert.equal(filtered.summary.Plan, 2);
+  assert.equal(filtered.summary.Flavor, 2);
   assert.equal(filtered.summary.price, 475);
   assert.equal(filtered.summary.mvWithoutLands, 1.5625);
   assert.equal(filtered.summary.mvWithLands, 1.5625);
@@ -397,17 +474,17 @@ test('CSV defaults and explicit columns preserve formatting and partial price co
     '"In one","$3.75","1.00"',
     '"In two","$1.00","2.13"',
     '"In unknown","Unavailable","Unavailable"',
-    '"Known totals / MV means (combined deck price, not collection value)","$4.75 (partial; 4/5 copies priced)","1.56"',
+    '"Mean MV / price total (not collection value)","$4.75 (partial; 4/5 copies priced)","1.56"',
     '',
   ].join('\r\n'));
   const [defaultHeader] = comparisonCsv(comparisonModel(rows)).split('\r\n');
-  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Draw pts","Ramp pts","Removal pts","Protection pts","Plan","Flavor"');
+  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Draw pts","Ramp pts","Removal pts","Protection pts","Win Cons","Plan","Flavor"');
   assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithLands', 'typeLand', 'syncStatus', 'devotionR'] })), [
-    '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","R Devotion","Land"',
+    '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","R Devotion","Lands"',
     '"In one","Synced","$3.75","1.00","3","0"',
     '"In two","Synced","$1.00","2.13","1","0"',
     '"In unknown","Synced","Unavailable","Unavailable","Unavailable","0"',
-    '"Known totals / MV means (combined deck price, not collection value)","Unavailable","$4.75 (partial; 4/5 copies priced)","1.56","4","0"',
+    '"Median counts and scores / mean MV / price total (not collection value)","Unavailable","$4.75 (partial; 4/5 copies priced)","1.56","2","0"',
     '',
   ].join('\r\n'));
 });
@@ -470,7 +547,11 @@ test('dashboard export link preserves filtered deck IDs, columns, totals and cov
   assert.equal(footer[column('price')], '$4.75 (partial; 4/5 copies priced)');
   assert.equal(footer[column('mvWithLands')], '1.56');
   assert.equal(footer[column('mvWithoutLands')], '1.56');
-  assert.equal(footer[column('Removal')], '2');
-  assert.equal(footer[column('devotionR')], '4');
+  assert.equal(footer[column('Removal')], '1');
+  assert.deepEqual(body.map(row => row[column('Win Cons')]), ['3', '0.5', 'Unavailable']);
+  assert.equal(footer[column('Win Cons')], '1.75');
+  assert.equal(footer[column('Plan')], '2');
+  assert.equal(footer[column('Flavor')], '2');
+  assert.equal(footer[column('devotionR')], '2');
   assert.equal(footer[column('typeLand')], '0');
 });

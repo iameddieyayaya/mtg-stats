@@ -151,7 +151,7 @@ export async function getSettings(profileEnabled = true, refreshEnabled = source
   const discovery = discoveryScope();
   const { rows: [row] } = await db().query<{
     profile: string; interval_minutes: number; scheduled: boolean; mappings: Mappings | null; last_run: Date | null; last_success: Date | null;
-    scoring_rules?: ScoringRules | null;
+    scoring_rules?: Partial<ScoringRules> | null;
     discovered_decks: DeckSummary[]; discovery_checked_at: Date | null; discovery_error: string | null; next_run: Date | null;
   }>(`SELECT s.*,
     CASE WHEN scheduled AND next_target IS NOT NULL THEN greatest(next_target, upstream_blocked_until) END AS next_run
@@ -164,7 +164,7 @@ export async function getSettings(profileEnabled = true, refreshEnabled = source
       ) targets
     ) schedule`, [profileEnabled, refreshEnabled, discovery.anyProfile, discovery.defaultProfile, PROFILE, discovery.direct]);
   return {
-    settings: { profile: row.profile, intervalMinutes: row.interval_minutes, scheduled: row.scheduled, mappings: row.mappings ?? DEFAULT_MAPPINGS, scoringRules: row.scoring_rules ?? DEFAULT_SCORING_RULES, lastRun: row.last_run?.toISOString() ?? null, lastSuccess: row.last_success?.toISOString() ?? null, nextRun: row.next_run?.toISOString() ?? null },
+    settings: { profile: row.profile, intervalMinutes: row.interval_minutes, scheduled: row.scheduled, mappings: row.mappings ?? DEFAULT_MAPPINGS, scoringRules: { ...DEFAULT_SCORING_RULES, ...row.scoring_rules }, lastRun: row.last_run?.toISOString() ?? null, lastSuccess: row.last_success?.toISOString() ?? null, nextRun: row.next_run?.toISOString() ?? null },
     discovery: { decks: row.discovered_decks, checkedAt: row.discovery_checked_at?.toISOString() ?? null, error: row.discovery_error },
   };
 }

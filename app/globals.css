@@ -98,7 +98,7 @@ code, pre { font-family: var(--mono); }
 .mana-symbol { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1px solid color-mix(in srgb, var(--mana) 55%, var(--line)); border-radius: 50%; background: color-mix(in srgb, var(--mana) 14%, var(--paper)); color: var(--mana); font: 650 10px/1 var(--mono); }
 .favorites-overview { padding: 14px 16px; }
 .favorites-overview > h2 { margin-bottom: 10px; }
-.overview-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); gap: 16px; }
+.overview-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(315px, 1fr) minmax(245px, 1fr); gap: 16px; }
 .overview-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-self: start; margin: 0; }
 .overview-metrics > div { min-width: 0; padding-inline: 12px; border-inline-start: 1px solid var(--line); }
 .overview-metrics > div:first-child { padding-inline-start: 0; border: 0; }
@@ -106,8 +106,8 @@ code, pre { font-family: var(--mono); }
 .overview-metrics dd { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
 .overview-metrics .overview-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; margin-block: 4px; color: var(--ink); font: 750 24px/1.2 var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .overview-value .metric-partial { margin: 0; padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; }
-.overview-devotion { min-width: 0; padding-inline-start: 16px; border-inline-start: 1px solid var(--line); }
-.overview-devotion h3 { margin-bottom: 2px; }
+.overview-devotion, .overview-leaders { min-width: 0; padding-inline-start: 16px; border-inline-start: 1px solid var(--line); }
+.overview-devotion h3, .overview-leaders h3 { margin-bottom: 2px; }
 .devotion-breakdown { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 8px; }
 .devotion-pie { flex: none; width: clamp(112px, 11vw, 136px); aspect-ratio: 1; border-radius: 50%; }
 .devotion-legend { display: grid; flex: 1 1 152px; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 8px; max-width: 260px; margin: 0; }
@@ -116,6 +116,13 @@ code, pre { font-family: var(--mono); }
 .devotion-legend dt span { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mana); }
 .devotion-legend dd { margin: 0; font: 13px/1.35 var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
 .devotion-legend dd:last-child { color: var(--muted); }
+.overview-leaders dl { margin: 6px 0 0; }
+.overview-leaders dl > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding-block: 4px; border-top: 1px solid var(--line); }
+.overview-leaders dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.overview-leaders ul { margin: 0; padding: 0; list-style: none; }
+.overview-leaders li + li { margin-top: 3px; }
+.overview-leaders a { color: var(--ink); text-decoration-color: var(--accent); font-weight: 650; }
+.leader-pips { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .count-badge, .badge { border: 1px solid var(--line); border-radius: 4px; background: var(--soft); color: var(--muted); padding: 2px 5px; font: 600 10px/1.3 var(--mono); white-space: nowrap; }
 .count-badge { display: inline-block; margin-inline-start: 4px; vertical-align: 2px; }
 .comparison-heading { position: relative; min-height: 56px; }
@@ -230,9 +237,14 @@ code, pre { font-family: var(--mono); }
 .metadata dt { color: var(--muted); }
 .metadata dd { margin: 0; font-family: var(--mono); }
 
+@media (901px <= width <= 1120px) {
+  .overview-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-metrics { grid-column: 1 / -1; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .overview-devotion { padding-inline-start: 0; border: 0; }
+}
 @media (max-width: 900px) {
   .overview-layout { grid-template-columns: minmax(0, 1fr); }
-  .overview-devotion { padding: 12px 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }
+  .overview-devotion, .overview-leaders { padding: 12px 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }
 }
 @media (max-width: 650px) {
   .dashboard { padding-block-start: 14px; }

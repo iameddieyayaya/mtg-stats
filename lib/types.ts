@@ -14,13 +14,13 @@ export type CardType = (typeof CARD_TYPES)[number];
 export const BOARDS = ['decklist', 'main', 'commander', 'companion', 'sideboard', 'maybeboard'] as const;
 export type Board = (typeof BOARDS)[number];
 export const BOARD_NAMES: Record<Board, string> = { decklist: 'Deck list (roles not separated)', main: 'Main deck', commander: 'Commander', companion: 'Companion', sideboard: 'Sideboard', maybeboard: 'Maybeboard' };
-export const SCORED_ROLES = ['Card Draw', 'Ramp', 'Removal', 'Protection'] as const;
+export const SCORED_ROLES = ['Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons'] as const;
 export type ScoredRole = (typeof SCORED_ROLES)[number];
 export const COUNT_ROLES = ['Plan', 'Flavor'] as const;
 export const OTHER_TAG_COLUMNS = ['Vegetables', 'Win Conditions'] as const;
 export const TAG_COLUMNS = [...SCORED_ROLES, OTHER_TAG_COLUMNS[0], ...COUNT_ROLES, OTHER_TAG_COLUMNS[1]] as const;
 export const SCORE_LABELS: Record<ScoredRole, string> = {
-  'Card Draw': 'Draw pts', Ramp: 'Ramp pts', Removal: 'Removal pts', Protection: 'Protection pts',
+  'Card Draw': 'Draw pts', Ramp: 'Ramp pts', Removal: 'Removal pts', Protection: 'Protection pts', 'Win Cons': 'Win Cons',
 };
 export const isScoredRole = (role: unknown): role is ScoredRole => SCORED_ROLES.some(candidate => candidate === role);
 export const normalizeTag = (tag: string) => tag.trim().normalize('NFC').toLowerCase();
@@ -31,9 +31,11 @@ export const DEFAULT_SCORING_RULES: ScoringRules = {
   Ramp: [{ tag: 'Ramp', weight: 1 }, { tag: 'Ramp-', weight: 0.5 }],
   Removal: [{ tag: 'Removal-', weight: 0.5 }, { tag: 'Removal', weight: 1 }, { tag: 'Removal+', weight: 1.5 }],
   Protection: [{ tag: 'Protection', weight: 1 }, { tag: 'Protection-', weight: 0.5 }],
+  'Win Cons': [{ tag: 'Win Con', weight: 1 }, { tag: 'Win Con-', weight: 0.5 }],
 };
 export type TagColumn = (typeof TAG_COLUMNS)[number];
-export type Mappings = Record<TagColumn, string[]>;
+// Existing settings may still carry unused mappings for weighted roles.
+export type Mappings = Record<Exclude<TagColumn, ScoredRole>, string[]> & Partial<Record<ScoredRole, string[]>>;
 export const DEFAULT_MAPPINGS: Mappings = {
   'Card Draw': ['Card Draw'], Ramp: ['Ramp'], Removal: ['Removal'], Protection: ['Protection'],
   Vegetables: ['Vegetables'], Plan: ['P-'], Flavor: ['F-'], 'Win Conditions': ['Win Conditions'],

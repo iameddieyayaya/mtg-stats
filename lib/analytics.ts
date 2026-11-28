@@ -2,7 +2,7 @@ import { BOARD_NAMES, BOARDS, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, 
 import { primaryCards } from './snapshot';
 
 type Value = string | number | null;
-type Column = { id: string; label: string; group: 'Deck Info' | 'Devotion' | 'Card Types' | 'Moxfield Tags'; numeric?: boolean; aggregate?: 'sum' | 'mean'; optional?: boolean };
+type Column = { id: string; label: string; group: 'Deck Info' | 'Devotion' | 'Card Types' | 'Moxfield Tags'; numeric?: boolean; aggregate?: 'sum' | 'mean' | 'median'; optional?: boolean };
 export const SYNC_STATUSES = ['Paused', 'Refresh failed', 'Synced', 'Imported', 'No snapshot'] as const;
 type SyncStatus = typeof SYNC_STATUSES[number];
 type PriceCoverage = { pricedCopies: number; totalCopies: number | null; partial: boolean };
@@ -12,21 +12,23 @@ export type AnalyticsRow = { id: string; values: Record<string, Value>; colorIde
 export const CURVE_BINS = ['0', '1', '2', '3', '4', '5', '6', '7+'] as const;
 export type MetricStats = { known: number; min: number | null; max: number | null; median: number | null };
 
+const comparisonTypes = { Creature: 'Creatures', Instant: 'Instants', Sorcery: 'Sorceries', Artifact: 'Artifacts', Enchantment: 'Enchantments', Land: 'Lands' } as const;
+
 export const COLUMNS: Column[] = [
   { id: 'name', label: 'Deck', group: 'Deck Info' },
   { id: 'identity', label: 'Commander Color Identity', group: 'Deck Info' },
   { id: 'source', label: 'Snapshot Source', group: 'Deck Info', optional: true },
   { id: 'syncStatus', label: 'Sync Status', group: 'Deck Info', optional: true },
-  { id: 'deckCopies', label: 'Deck Copies', group: 'Deck Info', numeric: true, aggregate: 'sum', optional: true },
+  { id: 'deckCopies', label: 'Deck Copies', group: 'Deck Info', numeric: true, aggregate: 'median', optional: true },
   { id: 'price', label: 'Deck Price (USD)', group: 'Deck Info', numeric: true, aggregate: 'sum' },
   { id: 'mvWithoutLands', label: 'Avg. Mana Value (Without Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean' },
   { id: 'mvWithLands', label: 'Avg. Mana Value (With Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean', optional: true },
   { id: 'strategy', label: 'Strategy', group: 'Deck Info', optional: true },
-  ...BOARDS.filter(board => board !== 'decklist').map(id => ({ id, label: BOARD_NAMES[id], group: 'Deck Info' as const, numeric: true, aggregate: 'sum' as const, optional: true })),
+  ...BOARDS.filter(board => board !== 'decklist').map(id => ({ id, label: BOARD_NAMES[id], group: 'Deck Info' as const, numeric: true, aggregate: 'median' as const, optional: true })),
   ...['Rank', 'Total', 'Uniqueness'].map(label => ({ id: label.toLowerCase(), label, group: 'Deck Info' as const, numeric: true, optional: true })),
-  ...TAG_COLUMNS.map(id => ({ id, label: isScoredRole(id) ? SCORE_LABELS[id] : id, group: 'Moxfield Tags' as const, numeric: true, aggregate: 'sum' as const, optional: !isScoredRole(id) && !COUNT_ROLES.some(role => role === id) })),
-  ...DEVOTION_COLORS.map(color => ({ id: `devotion${color}`, label: `${color} Devotion`, group: 'Devotion' as const, numeric: true, aggregate: 'sum' as const, optional: true })),
-  ...CARD_TYPES.map(type => ({ id: `type${type}`, label: type, group: 'Card Types' as const, numeric: true, aggregate: 'sum' as const, optional: true })),
+  ...TAG_COLUMNS.map(id => ({ id, label: isScoredRole(id) ? SCORE_LABELS[id] : id, group: 'Moxfield Tags' as const, numeric: true, aggregate: 'median' as const, optional: !isScoredRole(id) && !COUNT_ROLES.some(role => role === id) })),
+  ...DEVOTION_COLORS.map(color => ({ id: `devotion${color}`, label: `${color} Devotion`, group: 'Devotion' as const, numeric: true, aggregate: 'median' as const, optional: true })),
+  ...Object.entries(comparisonTypes).map(([type, label]) => ({ id: `type${type}`, label, group: 'Card Types' as const, numeric: true, aggregate: 'median' as const, optional: true })),
 ];
 export const DEFAULT_COLUMNS = COLUMNS.filter(column => !column.optional);
 
@@ -283,20 +285,19 @@ function meanColumn(id: string) {
   return id === 'mvWithLands' || id === 'mvWithoutLands';
 }
 
-export function summarize(rows: AnalyticsRow[]): Record<string, Value> {
+export function summarize(rows: AnalyticsRow[], metrics = medianMetrics(rows)): Record<string, Value> {
   return Object.fromEntries(COLUMNS.map(({ id, aggregate }) => {
-    if (id === 'name') return [id, 'Known totals / MV means'];
     if (!aggregate) return [id, null];
-    const scored = isScoredRole(id);
+    if (aggregate === 'median') return [id, metrics[id].median];
     let total = 0;
     let known = 0;
     for (const row of rows) {
       const value = row.values[id];
       if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-      total += scored ? pointUnits(value) : value;
+      total += value;
       known++;
     }
-    return [id, known ? scored ? total / pointScale : aggregate === 'mean' ? total / known : total : null];
+    return [id, !known ? null : aggregate === 'mean' ? total / known : total];
   }));
 }
 
@@ -325,10 +326,16 @@ export function heatBand(value: Value, { min, max, median }: MetricStats) {
   return distance < -0.5 ? -2 : distance < 0 ? -1 : distance > 0.5 ? 2 : 1;
 }
 
+const medianColumns = COLUMNS.filter(column => column.aggregate === 'median');
+
+function medianMetrics(rows: AnalyticsRow[]) {
+  return Object.fromEntries(medianColumns.map(({ id }) => [id, metricStats(rows, id)]));
+}
+
 export function comparisonBenchmark(rows: AnalyticsRow[]) {
   return {
     sample: rows.length,
-    metrics: Object.fromEntries([...TAG_COLUMNS, 'typeLand'].map(id => [id, metricStats(rows, id)])),
+    metrics: medianMetrics(rows),
     curve: CURVE_BINS.map((_, index) => numericStats(rows.map(row => row.curve?.[index]))),
   };
 }
@@ -365,8 +372,9 @@ export function comparisonModel(favorites: AnalyticsRow[], request: ComparisonRe
     if (typeof row.values.mvWithoutLands === 'number') manaCoverage.mvWithoutLands++;
   }
   priceCoverage.partial &&= priceCoverage.pricedDecks > 0;
+  const benchmark = comparisonBenchmark(rows);
   return {
-    rows, columns, summary: summarize(rows), benchmark: comparisonBenchmark(rows),
+    rows, columns, summary: summarize(rows, benchmark.metrics), benchmark,
     priceCoverage, manaCoverage,
     retainSelection(ids: string[]) {
       const matches = (id: string) => rows.some(row => row.id === id);
@@ -386,6 +394,39 @@ export function comparisonModel(favorites: AnalyticsRow[], request: ComparisonRe
 }
 
 export type ComparisonModel = ReturnType<typeof comparisonModel>;
+
+type ColorLeader = { id: string; name: string; pips: number; coloredPips: number };
+export type ColorLeaderGroup = { color: ManaColor; decks: ColorLeader[] };
+const coloredDevotionIds = COLORS.map(color => `devotion${color}`);
+
+export function colorLeaders(rows: AnalyticsRow[]): ColorLeaderGroup[] {
+  const leaders: ColorLeaderGroup[] = COLORS.map(color => ({ color, decks: [] }));
+  for (const { id, values } of rows) {
+    if (typeof values.devotionC !== 'number') continue;
+    let coloredPips = 0;
+    for (const key of coloredDevotionIds) {
+      const pips = values[key];
+      if (typeof pips !== 'number') {
+        coloredPips = 0;
+        break;
+      }
+      coloredPips += pips;
+    }
+    if (!coloredPips) continue;
+    for (let index = 0; index < leaders.length; index++) {
+      const pips = values[coloredDevotionIds[index]];
+      if (typeof pips !== 'number' || pips <= 0) continue;
+      const { decks } = leaders[index];
+      const best = decks[0];
+      // Compare the fractions before rounding; equal shares keep every deck.
+      const order = best ? pips * best.coloredPips - best.pips * coloredPips : 1;
+      if (order < 0) continue;
+      if (order > 0) decks.length = 0;
+      decks.push({ id, name: String(values.name), pips, coloredPips });
+    }
+  }
+  return leaders;
+}
 
 export function devotionDistribution(rows: AnalyticsRow[]) {
   const totals = DEVOTION_COLORS.map(() => 0);

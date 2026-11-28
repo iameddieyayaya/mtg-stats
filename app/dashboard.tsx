@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { memo, useMemo, useState } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { COLUMNS, CURVE_BINS, SYNC_STATUSES, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type ComparisonModel, type MetricStats } from '../lib/analytics';
+import { COLUMNS, CURVE_BINS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type MetricStats } from '../lib/analytics';
 import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
@@ -28,11 +28,11 @@ const shortLabels: Record<string, string> = {
   identity: 'Identity', source: 'Source', syncStatus: 'Status', deckCopies: 'Copies',
   price: 'Price', mvWithLands: 'MV incl. lands', mvWithoutLands: 'MV excl. lands',
   devotionW: 'W', devotionU: 'U', devotionB: 'B', devotionR: 'R', devotionG: 'G', devotionC: 'C',
-  typeEnchantment: 'Ench.', typePlaneswalker: 'Walker',
 };
 const core = getCoreRowModel<AnalyticsRow>();
 const sorted = getSortedRowModel<AnalyticsRow>();
 const integer = new Intl.NumberFormat('en-US');
+const share = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 });
 
 function Missing() {
   return <span className="missing" title="Unavailable from saved data"><span aria-hidden="true">—</span><span className="sr-only">Unavailable from saved data</span></span>;
@@ -73,8 +73,29 @@ function DeckMetric({ row, column }: { row: AnalyticsRow; column: Column }) {
   return value == null ? <Missing /> : displayValue(id, value);
 }
 
+function ColorLeaders({ leaders }: { leaders: ColorLeaderGroup[] }) {
+  return <section className="overview-leaders" aria-labelledby="leaders-title">
+    <h3 id="leaders-title">Color leaders</h3>
+    <p className="small muted">Highest share of each color’s pips per deck, excluding colorless.</p>
+    <dl>{leaders.map(({ color, decks }) => {
+      const name = COLOR_NAMES[color].toLowerCase();
+      return <div key={color} className={`mana-${color.toLowerCase()}`}>
+        <dt><span className="mana-symbol" aria-hidden="true">{color}</span><span className="sr-only">{COLOR_NAMES[color]}</span></dt>
+        <dd>{decks.length === 0 ? <span className="muted">No qualifying deck</span> : <>
+          {decks.length > 1 && <small className="muted">Tie</small>}
+          <ul>{decks.map(({ id, name: deck, pips, coloredPips }) => <li key={id}>
+            <Link prefetch={false} href={`/decks/${id}`}>{deck}</Link>{' · '}
+            <span className="leader-pips">{share.format(pips / coloredPips)} {name} · {integer.format(pips)} {name} {pips === 1 ? 'pip' : 'pips'}</span>
+          </li>)}</ul>
+        </>}</dd>
+      </div>;
+    })}</dl>
+  </section>;
+}
+
 const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, benchmark, priceCoverage, manaCoverage }: Pick<ComparisonModel, 'rows' | 'summary' | 'benchmark' | 'priceCoverage' | 'manaCoverage'>) {
   const { known, symbols, colors } = useMemo(() => devotionDistribution(rows), [rows]);
+  const leaders = useMemo(() => colorLeaders(rows), [rows]);
   const land = benchmark.metrics.typeLand;
   let end = 0;
   const stops = colors.flatMap(({ color, count }) => {
@@ -123,6 +144,7 @@ const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, bench
         <p className="small muted">{known} / {rows.length} decks with complete mana costs · {known ? integer.format(symbols) : <Missing />} known symbols</p>
         {symbols === 0 && <p className="small muted">{known ? 'No mana symbols in the decks with known costs.' : 'Mana symbols unavailable for these decks.'}</p>}
       </section>
+      <ColorLeaders leaders={leaders} />
     </div>}
   </section>;
 });
@@ -137,16 +159,17 @@ function TypicalManaCurve({ curve, sample }: ComparisonModel['benchmark']) {
   </details>;
 }
 
-function RoleLegend({ roles, metrics, sample }: { roles: Column[]; metrics: Record<string, MetricStats>; sample: number }) {
+function MedianLegend({ columns, metrics, sample }: { columns: Column[]; metrics: Record<string, MetricStats>; sample: number }) {
   return <div className="table-notes">
-    <div className="heat-legend" aria-label="Role heatmap legend">
+    <div className="heat-legend" aria-label="Median heatmap legend">
       <span className="heat--2">Below median</span><span className="heat-0">At median</span><span className="heat-2">Above median</span>
       <p>Compared with matching decks, not deck quality.</p>
     </div>
     <p><strong>0</strong> means a verified zero; <strong>—</strong> means unavailable.</p>
-    <details className="range-legend"><summary>Role ranges &amp; coverage</summary><ul>{roles.map(({ id, label }) => {
+    <details className="range-legend"><summary>Metric ranges &amp; coverage</summary><ul>{columns.map(({ id, label, group }) => {
       const { min, max, median, known } = metrics[id];
-      return <li key={id}>{label}: {min == null ? 'Unavailable' : `${min}–${max} ${isScoredRole(id) ? 'points' : 'copies'} · median ${median}`} · {known} / {sample} decks</li>;
+      const unit = group === 'Devotion' ? 'pips' : isScoredRole(id) ? 'points' : 'copies';
+      return <li key={id}>{label}: {min == null ? 'Unavailable' : `${min}–${max} ${unit} · median ${median}`} · {known} / {sample} decks</li>;
     })}</ul></details>
   </div>;
 }
@@ -192,6 +215,7 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
   const csvHref = useMemo(() => model.exportHref(), [model]);
   const metrics = columns.slice(1);
   const grouped = groups.map(group => ({ group, span: metrics.filter(column => column.group === group).length })).filter(({ span }) => span > 0);
+  const medianColumns = metrics.filter(column => column.aggregate === 'median');
   const roles = columns.filter(column => column.group === 'Moxfield Tags');
   const table = useReactTable({ data: rows, columns: columnDefinitions, state: { sorting }, onSortingChange: setSorting, enableMultiSort: false, getCoreRowModel: core, getSortedRowModel: sorted, getRowId: row => row.id });
   const sortedRows = table.getRowModel().rows;
@@ -277,16 +301,17 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
               return <tr key={row.id} data-selected={checked || undefined}>
                 <th className="sticky-name" scope="row"><div className="deck-key"><input type="checkbox" checked={checked} disabled={!checked && selected.length >= 4} aria-label={`Compare ${row.values.name}`} onChange={() => toggleSelection(row.id)} /><Link prefetch={false} className="deck-name" href={`/decks/${row.id}`} title={String(row.values.name)}>{row.values.name}</Link></div></th>
                 {metrics.map((column, index) => {
-                  const stats = column.group === 'Moxfield Tags' ? benchmark.metrics[column.id] : undefined;
+                  const stats = benchmark.metrics[column.id];
                   const tone = stats && typeof row.values[column.id] === 'number' ? `heat-${heatBand(row.values[column.id], stats)}` : '';
                   return <td className={`${tone} ${column.numeric ? 'numeric' : ''} ${index === 0 || column.group !== columns[index].group ? 'group-start' : ''}`} key={column.id}><DeckMetric row={row} column={column} /></td>;
                 })}
               </tr>;
             })}</tbody>
-            <tfoot><tr><th scope="row" className="sticky-name"><span>Known totals</span><small>Mean for MV columns</small></th>{metrics.map(column => <td key={column.id} className={column.numeric ? 'numeric' : ''}>
+            <tfoot><tr><th scope="row" className="sticky-name">Filtered summary</th>{metrics.map(column => <td key={column.id} className={column.numeric ? 'numeric' : ''}>
               {summary[column.id] == null ? <Missing /> : displayValue(column.id, summary[column.id])}
-              {column.id === 'price' && <small>{priceCoverage.partial ? 'Partial · ' : ''}{priceCoverage.pricedDecks}/{priceCoverage.totalDecks} decks priced</small>}
-              {(column.id === 'mvWithLands' || column.id === 'mvWithoutLands') && <small>{manaCoverage[column.id]}/{rows.length} decks known</small>}
+              {column.aggregate === 'median' && <small>Median</small>}
+              {column.id === 'price' && <small>Total · {priceCoverage.partial ? 'Partial · ' : ''}{priceCoverage.pricedDecks}/{priceCoverage.totalDecks} decks priced</small>}
+              {(column.id === 'mvWithLands' || column.id === 'mvWithoutLands') && <small>Mean · {manaCoverage[column.id]}/{rows.length} decks known</small>}
             </td>)}</tr></tfoot>
           </table>
         </div> : <div className="empty-state">
@@ -294,7 +319,7 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
           <p>{data.rows.length ? 'Change your search or clear filters to see more decks.' : discovery ? `Copy owned deck URLs from ${PROFILE}’s Moxfield Favorites. Tracked decks are not favorites until you choose them.` : 'No saved Favorites are available in this demo.'}</p>
           {discovery && !data.rows.length && <button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Paste Favorites URLs</button>}
         </div>}
-        {rows.length > 0 && <RoleLegend roles={roles} metrics={benchmark.metrics} sample={benchmark.sample} />}
+        {rows.length > 0 && <MedianLegend columns={medianColumns} metrics={benchmark.metrics} sample={benchmark.sample} />}
       </section>
       {selected.length > 0 && <SelectedComparison selected={selected} roles={roles} benchmark={benchmark} clear={() => setSelectedIds([])} />}
       {rows.length > 0 && <TypicalManaCurve {...benchmark} />}

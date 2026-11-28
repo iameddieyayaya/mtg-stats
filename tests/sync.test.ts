@@ -42,6 +42,7 @@ const invalidScoringFields = [
   ['score:Protection', 'Protection = 100.01', /0 to 100/],
   ['score:Protection', 'Protection = 1\n protection = 0.5', /duplicate/],
   ['score:Protection', '   ', /1–30/],
+  ['score:Win Cons', 'Win Con = 1\n win con = 0.5', /duplicate/],
   ['tag:Flavor', 'F-\nf-', /duplicate/],
   ['tag:Flavor', 'hi\u0085there', /control characters/],
   ['tag:Flavor', 'A'.repeat(101), /1–100 characters/],
@@ -170,10 +171,13 @@ test('tracked deck lifecycle, cron due state, concurrent runs and failed refresh
     assert.equal((await fetchDeck(first)).cards[0].manaCost, null);
     deckResponse = undefined;
     assert.equal((await getSettings(true)).settings.intervalMinutes, 1440);
+    const existingDrawRules = [{ tag: 'Saved Draw', weight: 0.75 }];
+    await db().query(`UPDATE dashboard_settings SET scoring_rules = jsonb_set(scoring_rules, '{Card Draw}', $1::jsonb)`, [JSON.stringify(existingDrawRules)]);
     const beforeRules = (await getSettings()).settings;
-    assert.deepEqual(beforeRules.scoringRules, DEFAULT_SCORING_RULES);
+    assert.deepEqual(beforeRules.scoringRules, { ...DEFAULT_SCORING_RULES, 'Card Draw': existingDrawRules });
     const ruleForm = scoringForm();
     ruleForm.set('score:Card Draw', ' Card Draw = 1\n\nCard Draw- = .25\nChoose = Both = 0 ');
+    ruleForm.set('score:Win Cons', 'Win Con = 1\nWin Con- = .25');
     ruleForm.set('tag:Plan', ' P- \n P-Damage ');
     assert.equal(await saveScoringForm(ruleForm), null);
     const saved = (await getSettings()).settings;
@@ -181,6 +185,7 @@ test('tracked deck lifecycle, cron due state, concurrent runs and failed refresh
       { tag: 'Card Draw', weight: 1 }, { tag: 'Card Draw-', weight: 0.25 }, { tag: 'Choose = Both', weight: 0 },
     ]);
     assert.deepEqual(saved.scoringRules.Removal, DEFAULT_SCORING_RULES.Removal);
+    assert.deepEqual(saved.scoringRules['Win Cons'], [{ tag: 'Win Con', weight: 1 }, { tag: 'Win Con-', weight: 0.25 }]);
     assert.deepEqual(saved.mappings, { ...DEFAULT_MAPPINGS, Plan: ['P-', 'P-Damage'] });
     for (const [field, input, error] of invalidScoringFields) {
       const invalid = scoringForm();
