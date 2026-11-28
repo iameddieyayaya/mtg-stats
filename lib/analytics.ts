@@ -15,18 +15,18 @@ export type MetricStats = { known: number; min: number | null; max: number | nul
 export const COLUMNS: Column[] = [
   { id: 'name', label: 'Deck', group: 'Deck Info' },
   { id: 'identity', label: 'Commander Color Identity', group: 'Deck Info' },
-  { id: 'source', label: 'Snapshot Source', group: 'Deck Info' },
-  { id: 'syncStatus', label: 'Sync Status', group: 'Deck Info' },
-  { id: 'deckCopies', label: 'Deck Copies', group: 'Deck Info', numeric: true, aggregate: 'sum' },
+  { id: 'source', label: 'Snapshot Source', group: 'Deck Info', optional: true },
+  { id: 'syncStatus', label: 'Sync Status', group: 'Deck Info', optional: true },
+  { id: 'deckCopies', label: 'Deck Copies', group: 'Deck Info', numeric: true, aggregate: 'sum', optional: true },
   { id: 'price', label: 'Deck Price (USD)', group: 'Deck Info', numeric: true, aggregate: 'sum' },
-  { id: 'mvWithLands', label: 'Avg. Mana Value (With Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean', optional: true },
   { id: 'mvWithoutLands', label: 'Avg. Mana Value (Without Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean' },
+  { id: 'mvWithLands', label: 'Avg. Mana Value (With Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean', optional: true },
   { id: 'strategy', label: 'Strategy', group: 'Deck Info', optional: true },
   ...BOARDS.filter(board => board !== 'decklist').map(id => ({ id, label: BOARD_NAMES[id], group: 'Deck Info' as const, numeric: true, aggregate: 'sum' as const, optional: true })),
   ...['Rank', 'Total', 'Uniqueness'].map(label => ({ id: label.toLowerCase(), label, group: 'Deck Info' as const, numeric: true, optional: true })),
   ...TAG_COLUMNS.map(id => ({ id, label: isScoredRole(id) ? SCORE_LABELS[id] : id, group: 'Moxfield Tags' as const, numeric: true, aggregate: 'sum' as const, optional: !isScoredRole(id) && !COUNT_ROLES.some(role => role === id) })),
-  ...DEVOTION_COLORS.map(color => ({ id: `devotion${color}`, label: `${color} Devotion`, group: 'Devotion' as const, numeric: true, aggregate: 'sum' as const })),
-  ...CARD_TYPES.map(type => ({ id: `type${type}`, label: type, group: 'Card Types' as const, numeric: true, aggregate: 'sum' as const })),
+  ...DEVOTION_COLORS.map(color => ({ id: `devotion${color}`, label: `${color} Devotion`, group: 'Devotion' as const, numeric: true, aggregate: 'sum' as const, optional: true })),
+  ...CARD_TYPES.map(type => ({ id: `type${type}`, label: type, group: 'Card Types' as const, numeric: true, aggregate: 'sum' as const, optional: true })),
 ];
 export const DEFAULT_COLUMNS = COLUMNS.filter(column => !column.optional);
 
@@ -148,6 +148,9 @@ function tagBreakdowns(snapshot: Snapshot | null, primary: Card[] | null, { mapp
       columns[column] = { value: null, cards };
       continue;
     }
+    // The default Plan and Flavor mappings are prefixes; custom labels stay exact.
+    const prefix = column === 'Plan' ? 'p-' : column === 'Flavor' ? 'f-' : null;
+    const matchPrefix = prefix !== null && weights.has(prefix) ? prefix : null;
     for (const card of primary) {
       let chosenWeight: number | undefined;
       let chosenTag = '';
@@ -156,7 +159,7 @@ function tagBreakdowns(snapshot: Snapshot | null, primary: Card[] | null, { mapp
       let matched: WeightedTag[] | undefined;
       for (const tag of card.tags ?? []) {
         const key = normalizeTag(tag);
-        const weight = weights.get(key);
+        const weight = weights.get(key) ?? (matchPrefix && key.startsWith(matchPrefix) ? 1 : undefined);
         if (weight === undefined) continue;
         if (chosenWeight === undefined || weight > chosenWeight) {
           chosenWeight = weight;

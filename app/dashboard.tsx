@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { COLUMNS, CURVE_BINS, SYNC_STATUSES, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type MetricStats } from '../lib/analytics';
-import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
+import { COLUMNS, CURVE_BINS, SYNC_STATUSES, comparisonModel, devotionDistribution, displayValue, filterRows, heatBand, type AnalyticsRow, type ComparisonModel, type MetricStats } from '../lib/analytics';
+import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
 type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; discovery: ManagementData['discovery'] | null }; notice?: string; error?: string };
@@ -16,7 +16,14 @@ const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   sortDescFirst: false,
 }));
 const groups = [...new Set(COLUMNS.map(column => column.group))];
-const optionalColumns = COLUMNS.filter(column => column.optional);
+const groupTitles: Record<Column['group'], string> = { 'Deck Info': 'Deck metrics', 'Moxfield Tags': 'Roles & tags', Devotion: 'Devotion', 'Card Types': 'Card Types' };
+const optionalGroups = groups.map(group => ({ group, columns: COLUMNS.filter(column => column.group === group && column.optional) }));
+
+function optionLabel({ id, label }: Column) {
+  const color = DEVOTION_COLORS.find(color => id === `devotion${color}`);
+  return color ? `${DEVOTION_NAMES[color]} devotion` : label;
+}
+
 const shortLabels: Record<string, string> = {
   identity: 'Identity', source: 'Source', syncStatus: 'Status', deckCopies: 'Copies',
   price: 'Price', mvWithLands: 'MV incl. lands', mvWithoutLands: 'MV excl. lands',
@@ -66,31 +73,81 @@ function DeckMetric({ row, column }: { row: AnalyticsRow; column: Column }) {
   return value == null ? <Missing /> : displayValue(id, value);
 }
 
-function Devotion({ rows }: { rows: AnalyticsRow[] }) {
+function FavoritesOverview({ rows, summary, benchmark, priceCoverage, manaCoverage }: Pick<ComparisonModel, 'rows' | 'summary' | 'benchmark' | 'priceCoverage' | 'manaCoverage'>) {
   const { known, symbols, colors } = useMemo(() => devotionDistribution(rows), [rows]);
-  return <section className="panel devotion-panel" aria-labelledby="colors-title">
-    <div className="section-heading"><h2 id="colors-title">Mana devotion</h2><p className="small muted">{known} of {rows.length} filtered favorites have complete mana costs</p></div>
-    <div className="devotion-rail" aria-hidden="true">{colors.map(({ color, count }) => count ? <span key={color} className={`mana-${color.toLowerCase()}`} style={{ flexGrow: count }} /> : null)}</div>
-    <dl className="color-chart" aria-label="Mana symbol totals and share of known symbols">{colors.map(({ color, count, percent }) => <div className={`color-stat mana-${color.toLowerCase()}`} key={color}>
-      <dt><span className="mana-symbol" aria-hidden="true">{color}</span>{DEVOTION_NAMES[color]}</dt>
-      <dd><strong>{count == null ? <Missing /> : integer.format(count)}</strong><small>{percent == null ? <Missing /> : `${percent.toFixed(1)}%`}</small></dd>
-    </div>)}</dl>
-    <p className="small muted devotion-note">{symbols ? `${integer.format(symbols)} known colored and colorless symbols across included decks` : 'No known symbols to calculate percentages.'} · Not commander color identity</p>
+  const land = benchmark.metrics.typeLand;
+  let end = 0;
+  const stops = colors.flatMap(({ color, count }) => {
+    if (count == null || count <= 0) return [];
+    const start = end / symbols * 360;
+    end += count;
+    const stop = end === symbols ? 360 : end / symbols * 360;
+    const token = `var(--mana-${color.toLowerCase()})`;
+    return [`${token} ${start}deg`, `${token} ${stop}deg`];
+  });
+
+  return <section className="panel favorites-overview" aria-labelledby="overview-title">
+    <h2 id="overview-title">Favorites overview</h2>
+    {rows.length === 0 ? <p className="muted">No matching decks to summarize.</p> : <div className="overview-layout">
+      <dl className="overview-metrics">
+        <div>
+          <dt>Combined deck price</dt>
+          <dd className="overview-value">{summary.price == null ? <Missing /> : displayValue('price', summary.price)}{priceCoverage.partial && <span className="metric-partial">Partial</span>}</dd>
+          <dd>{priceCoverage.pricedDecks} / {rows.length} decks priced · {integer.format(priceCoverage.pricedCopies)} / {priceCoverage.totalCopies == null ? 'unknown' : integer.format(priceCoverage.totalCopies)} copies priced</dd>
+          <dd>Shared cards count in each deck; not collection value.</dd>
+        </div>
+        <div>
+          <dt>Mean mana value</dt>
+          <dd className="overview-value">{summary.mvWithoutLands == null ? <Missing /> : displayValue('mvWithoutLands', summary.mvWithoutLands)}</dd>
+          <dd>Excluding lands · {manaCoverage.mvWithoutLands} / {rows.length} decks known</dd>
+        </div>
+        <div>
+          <dt>Median land copies</dt>
+          <dd className="overview-value">{land.median ?? <Missing />}</dd>
+          <dd>Primary deck · {land.known} / {rows.length} decks known</dd>
+        </div>
+      </dl>
+      <section className="overview-devotion" aria-labelledby="devotion-title">
+        <h3 id="devotion-title">Mana devotion</h3>
+        <p className="small muted">Share of known mana symbols · Not commander color identity</p>
+        <div className="devotion-breakdown">
+          {symbols > 0 && <div className="devotion-pie" aria-hidden="true" style={{ backgroundImage: `conic-gradient(${stops.join(', ')})` }} />}
+          <dl className="devotion-legend" aria-label="Mana symbol counts and shares">
+            {colors.map(({ color, count, percent }) => <div className={`mana-${color.toLowerCase()}`} key={color}>
+              <dt><span aria-hidden="true" />{DEVOTION_NAMES[color]}</dt>
+              <dd>{count == null ? <Missing /> : integer.format(count)}</dd>
+              <dd>{percent == null ? <span title="No share to calculate" aria-label="Share not applicable">—</span> : `${percent.toFixed(1)}%`}</dd>
+            </div>)}
+          </dl>
+        </div>
+        <p className="small muted">{known} / {rows.length} decks with complete mana costs · {known ? integer.format(symbols) : <Missing />} known symbols</p>
+        {symbols === 0 && <p className="small muted">{known ? 'No mana symbols in the decks with known costs.' : 'Mana symbols unavailable for these decks.'}</p>}
+      </section>
+    </div>}
   </section>;
+}
+
+function TypicalManaCurve({ curve, sample }: ComparisonModel['benchmark']) {
+  const { known } = curve[0];
+  return <details className="panel typical-curve">
+    <summary>Typical mana curve</summary>
+    <p className="small muted">Median copies excluding lands · {known} / {sample} decks known</p>
+    {known === 0 ? <p className="small muted">No matching decks have a complete mana curve.</p> :
+      <dl>{CURVE_BINS.map((bin, index) => <div key={bin}><dt>MV {bin}</dt><dd>{curve[index].median}</dd></div>)}</dl>}
+  </details>;
 }
 
 function RoleLegend({ roles, metrics, sample }: { roles: Column[]; metrics: Record<string, MetricStats>; sample: number }) {
   return <div className="table-notes">
     <div className="heat-legend" aria-label="Role heatmap legend">
       <span className="heat--2">Below median</span><span className="heat-0">At median</span><span className="heat-2">Above median</span>
-      <p>Role points and copy counts relative to matching decks, not deck quality.</p>
+      <p>Compared with matching decks, not deck quality.</p>
     </div>
-    <ul className="coverage-list" aria-label="Role score and count coverage">{roles.map(({ id, label }) => <li key={id}>{label}{isScoredRole(id) ? '' : ' copies'} available for <strong>{metrics[id].known} of {sample}</strong> favorites</li>)}</ul>
-    <details className="range-legend"><summary>Role ranges</summary><ul>{roles.map(({ id, label }) => {
-      const { min, max, median } = metrics[id];
-      return <li key={id}>{label}: {min == null ? 'unavailable' : `${min}–${max} ${isScoredRole(id) ? 'points' : 'copies'} · median ${median}`}</li>;
+    <p><strong>0</strong> means a verified zero; <strong>—</strong> means unavailable.</p>
+    <details className="range-legend"><summary>Role ranges &amp; coverage</summary><ul>{roles.map(({ id, label }) => {
+      const { min, max, median, known } = metrics[id];
+      return <li key={id}>{label}: {min == null ? 'Unavailable' : `${min}–${max} ${isScoredRole(id) ? 'points' : 'copies'} · median ${median}`} · {known} / {sample} decks</li>;
     })}</ul></details>
-    <p>Totals for points and copies and means for mana value use known observations only. <strong>0</strong> is a verified zero; <strong>—</strong> is unavailable.</p>
   </div>;
 }
 
@@ -130,21 +187,22 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [extraColumns, setExtraColumns] = useState<string[]>([]);
-  const model = useMemo(() => comparisonModel(data.rows, { filters, extraColumns, selectedIds }), [data.rows, filters, extraColumns, selectedIds]);
+  const model = useMemo(() => comparisonModel(data.rows, { filters, extraColumns }), [data.rows, filters, extraColumns]);
   const { rows, columns, summary, benchmark, priceCoverage, manaCoverage } = model;
   const metrics = columns.slice(1);
-  const grouped = groups.map(group => ({ group, span: metrics.filter(column => column.group === group).length }));
+  const grouped = groups.map(group => ({ group, span: metrics.filter(column => column.group === group).length })).filter(({ span }) => span > 0);
   const roles = columns.filter(column => column.group === 'Moxfield Tags');
   const table = useReactTable({ data: rows, columns: columnDefinitions, state: { sorting }, onSortingChange: setSorting, enableMultiSort: false, getCoreRowModel: core, getSortedRowModel: sorted, getRowId: row => row.id });
   const sortedRows = table.getRowModel().rows;
-  const resolvedSelectedIds = new Set(model.selected.map(row => row.id));
+  const resolvedSelectedIds = new Set(selectedIds);
   const selected = sortedRows.filter(row => resolvedSelectedIds.has(row.id)).map(row => row.original);
   const activeCount = data.decks.filter(deck => deck.isFavorite && !deck.paused).length;
   const { discovery } = data;
 
   function changeFilters(next: typeof filters) {
-    const nextModel = comparisonModel(data.rows, { filters: next, extraColumns, selectedIds });
-    setSelectedIds(nextModel.selected.map(row => row.id));
+    if (selectedIds.length) {
+      setSelectedIds(filterRows(data.rows, next).filter(row => selectedIds.includes(row.id)).map(row => row.id));
+    }
     setFilters(next);
   }
 
@@ -184,21 +242,24 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
           <option value="">All statuses</option>{SYNC_STATUSES.map(status => <option key={status}>{status}</option>)}
         </select></label>
         {(filters.search || filters.color || filters.status) && <button type="button" className="button-secondary button-small" onClick={() => changeFilters({ search: '', color: '', status: '' })}>Reset filters</button>}
-        <a className="button button-secondary export-button" href={`/api/export?${csv}`}>Export CSV <span aria-hidden="true">↓</span></a>
       </section>
-      <Devotion rows={rows} />
+      <FavoritesOverview {...model} />
       <section className="panel comparison-panel" id="comparison" aria-labelledby="comparison-title">
         <div className="section-heading comparison-heading">
-          <div><h2 id="comparison-title">Favorite decks <span className="count-badge" aria-live="polite">{rows.length} / {data.rows.length}</span></h2><p className="small muted">Scroll or sort columns · Select 2–4 decks to compare</p></div>
+          <div><h2 id="comparison-title">Favorite decks <span className="count-badge" aria-live="polite">{rows.length} / {data.rows.length}</span></h2><p className="small muted"><span aria-hidden="true">↔ </span>Scroll or sort columns · Select 2–4 decks to compare</p></div>
           <div className="table-actions">
             {selected.length > 0 && <a href="#selected-comparison" className="button button-secondary button-small">Compare {selected.length}/4 ↓</a>}
-            <details className="column-picker"><summary className="button button-secondary button-small">More columns</summary><fieldset>
-              <legend className="sr-only">Optional table columns</legend>
-              {optionalColumns.map(({ id, label }) => <label className="checkbox-label" key={id}><input type="checkbox" checked={extraColumns.includes(id)} onChange={event => {
-                if (!event.target.checked) setSorting(current => current.filter(sort => sort.id !== id));
-                setExtraColumns(current => event.target.checked ? [...current, id] : current.filter(value => value !== id));
-              }} />{label}</label>)}
-            </fieldset></details>
+            <a className="button button-secondary button-small" href={`/api/export?${csv}`}>Export CSV <span aria-hidden="true">↓</span></a>
+            <details className="column-picker"><summary className="button button-secondary button-small">More columns</summary>
+              <div className="column-options">{optionalGroups.map(({ group, columns }) => <fieldset key={group}>
+                <legend>{groupTitles[group]}</legend>
+                {columns.map(column => <label className="checkbox-label" key={column.id}><input type="checkbox" checked={extraColumns.includes(column.id)} onChange={event => {
+                  const { checked } = event.target;
+                  if (!checked) setSorting(current => current.filter(sort => sort.id !== column.id));
+                  setExtraColumns(current => checked ? [...current, column.id] : current.filter(value => value !== column.id));
+                }} />{optionLabel(column)}</label>)}
+              </fieldset>)}</div>
+            </details>
           </div>
         </div>
         {rows.length ? <div className="table-scroll" role="region" aria-label="Scrollable favorite deck comparison" tabIndex={0}>
@@ -207,7 +268,7 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
             <colgroup><col className="deck-col" /></colgroup>
             {grouped.map(({ group, span }) => <colgroup key={group} span={span} />)}
             <thead>
-              <tr className="group-row"><th className="sticky-name" scope="col">Deck Info</th>{grouped.map(({ group, span }) => <th key={group} scope="colgroup" className="group-start" colSpan={span}>{group === 'Deck Info' ? 'Snapshot metrics' : group}</th>)}</tr>
+              <tr className="group-row"><th className="sticky-name" scope="col">Deck Info</th>{grouped.map(({ group, span }) => <th key={group} scope="colgroup" className="group-start" colSpan={span}>{groupTitles[group]}</th>)}</tr>
               <tr className="column-row">{columns.map((column, index) => {
                 const header = table.getColumn(column.id);
                 const direction = header?.getIsSorted();
@@ -241,13 +302,10 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
           {discovery && !data.rows.length && <button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Paste Favorites URLs</button>}
         </div>}
         {rows.length > 0 && <RoleLegend roles={roles} metrics={benchmark.metrics} sample={benchmark.sample} />}
-        {rows.length > 0 && <div className="table-notes" aria-label="Price and mana value coverage">
-          <p><strong>Combined deck price{priceCoverage.partial ? ' · partial' : ''}:</strong> {priceCoverage.pricedCopies} of {priceCoverage.totalCopies ?? 'unknown'} primary copies priced across {priceCoverage.pricedDecks} of {priceCoverage.totalDecks} matching Favorites. Shared cards are counted in each deck; this is not collection value.</p>
-          <p>Mana value means use all matching Favorites with complete values, not just selected decks: {manaCoverage.mvWithoutLands}/{rows.length} without lands · {manaCoverage.mvWithLands}/{rows.length} with lands. Each deck’s average is quantity-weighted; unavailable decks are omitted.</p>
-        </div>}
       </section>
       {selected.length > 0 && <SelectedComparison selected={selected} roles={roles} benchmark={benchmark} clear={() => setSelectedIds([])} />}
-      <aside className="metric-method" aria-label="Metric methods"><strong>How the numbers work</strong><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Total, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></aside>
+      {rows.length > 0 && <TypicalManaCurve {...benchmark} />}
+      <details className="metric-method"><summary>How the numbers work</summary><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Total, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></details>
     </main>
     {view && discovery && <ManagementDrawer data={{ ...data, discovery }} view={view} onView={setView} onClose={() => setView(null)} notice={notice} error={error} />}
   </>;

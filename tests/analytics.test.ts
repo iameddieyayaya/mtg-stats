@@ -88,7 +88,7 @@ function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'
 }
 
 test('verified metric columns replace the ambiguous sheet breakdown and spotlight tags', () => {
-  assert.deepEqual(DEFAULT_COLUMNS.filter(column => column.group === 'Moxfield Tags').map(column => column.id), ['Card Draw', 'Ramp', 'Removal', 'Protection', 'Plan', 'Flavor']);
+  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Plan', 'Flavor']);
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Devotion').map(column => column.id), DEVOTION_COLORS.map(color => `devotion${color}`));
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(column => column.id), CARD_TYPES.map(type => `type${type}`));
   assert.ok(!COLUMNS.some(column => column.id === 'cardBreakdown'));
@@ -256,11 +256,12 @@ test('saved Huatli contribution quantities produce exact half-point scores and r
   assert.equal(csv, '"Deck","Draw pts"\r\n"Metadata fixture","15.5"\r\n"Metadata fixture","0.5"\r\n"Deck AAAAAAAAAAAAAAAAAAAAAA","Unavailable"\r\n"Known totals / MV means","16"\r\n');
 });
 
-test('whole tags, highest-weight conflicts, and raw copy roles are independent', () => {
+test('Plan and Flavor count prefixed tags once per copy without changing exact-tag scoring', () => {
   const deck = tracked({ ...metricSnapshot([
     taggedCard('Conflict', 1, ['Removal-', 'Removal', 'Removal+', 'Card Draw-', 'CARD DRAW-', 'P-', 'F-']),
-    taggedCard('Raw copies', 3, ['P-', 'F-']),
-    taggedCard('Unmapped', 7, ['Indestructible-', 'P-Damage', 'F-Blink']),
+    taggedCard('Multiple matches', 3, [' P-ETB ', 'p-Counters', 'F-Blink', 'f-Fire']),
+    taggedCard('Plan only', 7, ['Indestructible-', 'P-Damage', 'Favors']),
+    taggedCard('Lookalikes', 5, ['XP-Exile', 'XF-Blink', 'P Counters', 'F Blink', 'Card Draw-Other']),
   ]), tagScope: 'deck' });
   const { columns } = tagDetails(deck, scoringSettings);
   assert.equal(columns.Removal.value, 1.5);
@@ -273,10 +274,10 @@ test('whole tags, highest-weight conflicts, and raw copy roles are independent',
   assert.equal(removal.contribution, 1.5);
   assert.equal(columns['Card Draw'].value, 0.5);
   assert.equal(columns['Card Draw'].cards[0].conflict, false);
-  assert.equal(columns.Plan.value, 4);
+  assert.equal(columns.Plan.value, 11);
   assert.equal(columns.Flavor.value, 4);
-  assert.deepEqual(columns.Plan.cards[1].matched, [{ tag: 'P-', weight: 1 }]);
-  assert.deepEqual(columns.Flavor.cards[1].matched, [{ tag: 'F-', weight: 1 }]);
+  assert.deepEqual(columns.Plan.cards[1].matched, [{ tag: ' P-ETB ', weight: 1 }, { tag: 'p-Counters', weight: 1 }]);
+  assert.deepEqual(columns.Flavor.cards[1].matched, [{ tag: 'F-Blink', weight: 1 }, { tag: 'f-Fire', weight: 1 }]);
   assert.deepEqual(columns.Ramp, { value: 0, cards: [] });
 
   const explicit = {
@@ -342,7 +343,7 @@ test('mana averages weight copies, include actual land mana values, and exclude 
 test('a scoped comparison resolves dashboard and export metrics with the same coverage and raw means', () => {
   function deck(id: string, price: number | null, manaValue: number | null, quantity: number, isFavorite = true) {
     const snapshot = { ...metricSnapshot([{
-      ...metricCard('Fixture', quantity, null, 'Creature'), manaValue,
+      ...metricCard('Fixture', quantity, price == null ? null : '{R}', 'Creature'), manaValue,
       printing: { set: 'tst', collector: '1', finish: 'nonfoil' },
       ...(price === null ? {} : { priceUsd: { cents: price, asOf: '2026-11-28T00:00:00.000Z' } }),
     }]), name: id } satisfies Snapshot;
@@ -354,12 +355,15 @@ test('a scoped comparison resolves dashboard and export metrics with the same co
   ], scoringSettings);
   const filters = { search: 'in ', color: 'R', status: 'Synced' };
   // The dashboard sends its resolved visible column IDs to the CSV adapter.
-  const view = comparisonModel(rows, { filters, extraColumns: ['mvWithLands'], selectedIds: ['In two', 'Out'] });
+  const view = comparisonModel(rows, { filters, extraColumns: ['mvWithLands', 'typeLand', 'syncStatus', 'devotionR'], selectedIds: ['In two', 'Out'] });
   const exportView = comparisonModel(rows, { filters, columnIds: view.columns.map(column => column.id) });
   assert.deepEqual(view.rows.map(row => row.id), ['In one', 'In two', 'In unknown']);
   assert.deepEqual(view.selected.map(row => row.id), ['In two']);
   assert.deepEqual(exportView.columns, view.columns);
   assert.deepEqual(exportView.summary, view.summary);
+  assert.deepEqual(exportView.priceCoverage, view.priceCoverage);
+  assert.deepEqual(exportView.manaCoverage, view.manaCoverage);
+  assert.deepEqual(exportView.benchmark, view.benchmark);
   assert.deepEqual(exportView.priceCoverage, { pricedCopies: 4, totalCopies: 5, partial: true, pricedDecks: 2, totalDecks: 3 });
   assert.deepEqual(view.manaCoverage, { mvWithLands: 2, mvWithoutLands: 2 });
   assert.equal(view.summary.price, 475);
@@ -373,5 +377,14 @@ test('a scoped comparison resolves dashboard and export metrics with the same co
     '"Known totals / MV means (combined deck price, not collection value)","$4.75 (partial; 4/5 copies priced)","1.56"',
     '',
   ].join('\r\n'));
-  assert.ok(!comparisonModel(rows).columns.some(column => column.id === 'mvWithLands'));
+  const [defaultHeader] = comparisonCsv(comparisonModel(rows)).split('\r\n');
+  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Draw pts","Ramp pts","Removal pts","Protection pts","Plan","Flavor"');
+  assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithLands', 'typeLand', 'syncStatus', 'devotionR'] })), [
+    '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","R Devotion","Land"',
+    '"In one","Synced","$3.75","1.00","3","0"',
+    '"In two","Synced","$1.00","2.13","1","0"',
+    '"In unknown","Synced","Unavailable","Unavailable","Unavailable","0"',
+    '"Known totals / MV means (combined deck price, not collection value)","Unavailable","$4.75 (partial; 4/5 copies priced)","1.56","4","0"',
+    '',
+  ].join('\r\n'));
 });
