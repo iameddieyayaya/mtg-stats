@@ -4,7 +4,7 @@ import { CURVE_BINS, activeSnapshot, manaDetails, priceDetails, scoreFormula, ta
 import { isOwner } from '@/lib/auth';
 import { getSettings, getTracked, isDeckId } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
-import { BOARDS, BOARD_NAMES, SCORE_LABELS, TAG_COLUMNS, deckLabel, deckUrl, isScoredRole, type Card } from '@/lib/types';
+import { BOARDS, BOARD_NAMES, DEMO_DECK_PREFIX, SCORE_LABELS, TAG_COLUMNS, deckLabel, deckUrl, isScoredRole, type Card } from '@/lib/types';
 import { mutate } from '../../actions';
 import styles from '../../secondary.module.css';
 
@@ -31,6 +31,7 @@ export default async function Detail({ params, searchParams }: { params: Promise
   if (!isDeckId(id)) notFound();
   const [deck, { settings }] = await Promise.all([getTracked(id), getSettings()]);
   if (!deck) notFound();
+  const demo = id.startsWith(DEMO_DECK_PREFIX);
   const label = deckLabel(deck);
   const snapshot = activeSnapshot(deck);
   const mana = manaDetails(snapshot);
@@ -45,11 +46,11 @@ export default async function Detail({ params, searchParams }: { params: Promise
   const selectedRole = selectedScore ?? selectedCount;
   return (
     <main className={styles.shell}>
-      <nav aria-label="Deck navigation" className={styles.nav}><Link href="/">← Deck comparison</Link><a href={deckUrl(id)} rel="noreferrer" target="_blank">Open in Moxfield ↗</a></nav>
+      <nav aria-label="Deck navigation" className={styles.nav}><Link href="/">← Deck comparison</Link>{!demo && <a href={deckUrl(id)} rel="noreferrer" target="_blank">Open in Moxfield ↗</a>}</nav>
       <header className={styles.heading}>
         <div className={styles.eyebrow}><span className={styles.mark}>✦</span> CARD-BY-CARD / {deck.isFavorite ? 'FAVORITE' : 'TRACKED'}{deck.paused ? ' / PAUSED' : ''}</div>
         <h1>{label}</h1>
-        <p>{deck.lastSuccess ? `Last remote success: ${date.format(new Date(deck.lastSuccess))} UTC` : 'No successful remote refresh'}{deck.importedAt ? ` · Owner export: ${date.format(new Date(deck.importedAt))} UTC` : ''}</p>
+        <p>{demo ? 'Illustrative deck list for the demo; not a Moxfield deck.' : <>{deck.lastSuccess ? `Last remote success: ${date.format(new Date(deck.lastSuccess))} UTC` : 'No successful remote refresh'}{deck.importedAt ? ` · Owner export: ${date.format(new Date(deck.importedAt))} UTC` : ''}</>}</p>
       </header>
       {flash.error && <p className={styles.error} role="alert">{flash.error}</p>}
       {flash.notice && <p className={styles.callout} role="status">{flash.notice}</p>}
@@ -124,7 +125,7 @@ export default async function Detail({ params, searchParams }: { params: Promise
             <label>Local strategy<input name="strategy" maxLength={160} defaultValue={deck.strategy ?? ''} placeholder={snapshot?.strategy ?? 'e.g. Artifact recursion'} /></label>
             <button>Save strategy</button>
           </form>
-          {deck.isFavorite && sourceStatus().refresh && <form action={mutate} className={styles.form}>
+          {!demo && deck.isFavorite && sourceStatus().refresh && <form action={mutate} className={styles.form}>
             <input type="hidden" name="id" value={id} /><input type="hidden" name="op" value="refresh" /><input type="hidden" name="detail" value="yes" />
             <button>Refresh this deck</button>
           </form>}

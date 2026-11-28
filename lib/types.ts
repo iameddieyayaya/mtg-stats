@@ -2,6 +2,7 @@ export const PROFILE = 'Philthy_Mofo';
 export const PROFILE_URL = `https://moxfield.com/users/${PROFILE}`;
 export const profileUrl = (profile: string) => `https://moxfield.com/users/${encodeURIComponent(profile)}`;
 export const deckUrl = (id: string) => `https://moxfield.com/decks/${id}`;
+export const DEMO_DECK_PREFIX = 'deckledger-demo-';
 export const COLORS = ['W', 'U', 'B', 'R', 'G'] as const;
 export type ManaColor = (typeof COLORS)[number];
 export const COLOR_NAMES: Record<ManaColor, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };

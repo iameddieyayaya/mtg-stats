@@ -2,6 +2,17 @@
 
 A private comparison workspace for owned decks from [Philthy_Mofo’s Moxfield Favorites](https://moxfield.com/users/Philthy_Mofo). Next.js, TypeScript, TanStack Table, and PostgreSQL. Tracking retains snapshots; favorite membership determines what the workspace compares and refreshes.
 
+## Deploy a shareable demo
+
+Connect the GitHub repository to a Node.js 22+ web host that serves **HTTPS**. Create a **separate, empty PostgreSQL 14+ database** for the demo. Do not copy your local `.env`, database, or saved Favorites to the host.
+
+1. Set `DATABASE_URL` to the demo database URL and `OWNER_KEY` to a fresh secret from `openssl rand -hex 32`. Leave `MOXFIELD_*`, `SYNC_CRON_KEY`, and `DEMO_OWNER_PASSWORD` unset; no sync worker is needed.
+2. Set the **build command** to `npm ci --include=dev && npm run build`.
+3. Run `npm run migrate && npm run demo:seed` once as a **release command** or in a host shell with the same environment. The seed creates three illustrative Favorites with tagged cards and turns off scheduled refresh. It refuses a roster with non-demo decks and leaves existing demo decks unchanged on rerun. It uses Scryfall only for printing metadata and current quotes; missing quotes are never invented.
+4. Set the **start command** to `npm start`. Next.js uses the host's `PORT` when provided. Wait for the HTTPS URL, sign in, and check the three **Demo** Favorites, a score breakdown, and **Export CSV**.
+
+Share the HTTPS URL and the **demo-only** owner key separately. The key grants full editing access to this disposable demo; it is not a read-only viewer credential.
+
 ## Run it
 
 Requires Node.js 22+ and PostgreSQL 14+.
