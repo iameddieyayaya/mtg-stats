@@ -1,0 +1,51 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { cookies } from 'next/headers';
+
+const SESSION = 'mtg_owner';
+const SESSION_SECONDS = 12 * 60 * 60;
+
+function configuredSecret(name: 'OWNER_KEY' | 'SYNC_CRON_KEY') {
+  const value = process.env[name];
+  return value && value.length >= 32 ? value : null;
+}
+
+function equal(left: string, right: string) {
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(left), digest(right));
+}
+
+function signature(expires: string, key: string) {
+  return createHmac('sha256', key).update(`deck-ledger-owner-v1:${expires}`).digest('hex');
+}
+
+export function loginConfigured() {
+  return Boolean(configuredSecret('OWNER_KEY'));
+}
+
+export async function login(key: string) {
+  const expected = configuredSecret('OWNER_KEY');
+  const demo = process.env.NODE_ENV === 'development' ? process.env.DEMO_OWNER_PASSWORD : undefined;
+  if (!expected || (!equal(key, expected) && !(demo && equal(key, demo)))) return false;
+  const expires = String(Math.floor(Date.now() / 1000) + SESSION_SECONDS);
+  (await cookies()).set(SESSION, `${expires}.${signature(expires, expected)}`, {
+    httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: SESSION_SECONDS, path: '/',
+  });
+  return true;
+}
+
+export async function logout() {
+  (await cookies()).delete(SESSION);
+}
+
+export async function isOwner() {
+  const key = configuredSecret('OWNER_KEY');
+  const token = (await cookies()).get(SESSION)?.value;
+  if (!key || !token || !/^\d{1,12}\.[0-9a-f]{64}$/.test(token)) return false;
+  const [expires, mac] = token.split('.');
+  return Number(expires) > Date.now() / 1000 && equal(mac, signature(expires, key));
+}
+
+export function isScheduler(authorization: string | null) {
+  const key = configuredSecret('SYNC_CRON_KEY');
+  return Boolean(key && authorization?.startsWith('Bearer ') && equal(authorization.slice(7), key));
+}

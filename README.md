@@ -1,0 +1,131 @@
+# Deck Ledger
+
+A private comparison workspace for owned decks from [Philthy_Mofo’s Moxfield Favorites](https://moxfield.com/users/Philthy_Mofo). Next.js, TypeScript, TanStack Table, and PostgreSQL. Tracking retains snapshots; favorite membership determines what the workspace compares and refreshes.
+
+## Run it
+
+Requires Node.js 22+ and PostgreSQL 14+.
+
+```sh
+npm ci
+cp .env.example .env
+chmod 600 .env
+# Set DATABASE_URL for a database the app owns.
+# Generate distinct OWNER_KEY and SYNC_CRON_KEY values with openssl rand -hex 32.
+npm run migrate
+npm run dev
+```
+
+Open `http://127.0.0.1:3000` and sign in with `OWNER_KEY`. In production run `npm run build` then `npm start` behind HTTPS (the owner cookie is Secure in production). Keep `.env` private. Back up PostgreSQL and pause the scheduler before upgrades. Run `npm run migrate` before starting the new app and sync worker. Migrations are transactional and applied once. Migration `003_favorite_decks.sql` adds `is_favorite` defaulting to `false`; it does not rewrite or delete snapshots. To roll back the application, stop the new app and worker and leave the column intact. An older worker ignores favorite membership, so leave it stopped if the restriction must remain in force.
+
+For a local demo, set `DEMO_OWNER_PASSWORD` in `.env` and restart `npm run dev`. The development server listens on loopback by default. Keep `OWNER_KEY` strong: it still signs sessions, and production ignores `DEMO_OWNER_PASSWORD`.
+
+### Local PostgreSQL with Docker
+
+The included [Compose file](compose.yaml) runs PostgreSQL on `127.0.0.1:5433`, leaving port `5432` free for other databases. In `.env`, set `POSTGRES_PASSWORD` to a fresh `openssl rand -hex 32` value and set `DATABASE_URL=postgresql://deck_ledger:<password>@127.0.0.1:5433/deck_ledger` using that same value. Then run:
+
+```sh
+docker compose up -d --wait postgres
+npm run migrate
+```
+
+Data is stored in the `postgres_data` named volume. `docker compose stop postgres` stops the database without deleting data. `POSTGRES_PASSWORD` initializes a new volume; editing `.env` does not change the database password on an existing volume.
+
+### Schedule and refresh
+
+Install [`deploy/deck-ledger.crontab`](deploy/deck-ledger.crontab) on the app host and adapt the paths for your service account and Node installation. It invokes `npm run sync:scheduled` every minute with a separate server-side bearer key; the database decides when decks and profile discovery are due. Set `SYNC_ORIGIN` if the web app is not at `http://127.0.0.1:3000`. The web process and scheduler both need the same `SYNC_CRON_KEY`. Use a long-running Node deployment that can complete sequential upstream requests.
+
+Alternatively, schedule `npm run sync:worker` from the project directory. It runs one tick directly against PostgreSQL, reads `.env`, and works without the web server or an open browser. On macOS use a per-user LaunchAgent; keep Docker/PostgreSQL running. To stop the local `local.deck-ledger.hamlet.sync` job, run `launchctl bootout "gui/$(id -u)/local.deck-ledger.hamlet.sync"`.
+
+The default interval is **1,440 minutes**. Change it or disable scheduled work under **Manage favorites → Settings**. **Sync now** and scheduled deck refreshes target only unpaused favorites. A paused favorite can still be refreshed individually and stays in the comparison. A nonfavorite cannot be refreshed. Unfavoriting keeps its saved snapshots; removing it deletes them. Rediscovering a deck does not add it back automatically. Failed fetches and invalid snapshots leave the previous data intact. Requests are serialized across web workers through PostgreSQL, spaced by 1,500 ms by default, and suspended until `Retry-After` after a 429 (15 minutes if unspecified). Set `MOXFIELD_MIN_REQUEST_INTERVAL_MS` to honor any stricter upstream limit.
+
+## Moxfield access
+
+**Live refresh and profile discovery require authorization.** Moxfield's [Terms of Service](https://moxfield.com/help/terms) prohibit systematic collection without written permission. For direct access, set `MOXFIELD_DIRECT_PROFILE` to the account covered by that permission. The app uses the same first-party JSON read routes as Moxfield’s public site; it does not sign in, use browser cookies, bypass access errors, or make upstream writes. These first-party routes are not a published, versioned integration contract.
+
+Direct discovery uses the public author search, checks ownership, and does not auto-track the results. Direct deck refresh for this workspace requires authorization for `Philthy_Mofo` and verifies the returned deck's owner. It reads the public `authorTags` map as deck-specific tags; private and owner-global tags are not available on this route.
+
+If Moxfield supplies a different endpoint, authentication scheme, or normalized owner feed, configure the applicable endpoint variables instead. A configured normalized URL takes precedence for that operation. A regular Moxfield profile or deck link is not a feed URL.
+
+| Variable | Value |
+| --- | --- |
+| `MOXFIELD_DIRECT_PROFILE` | Authorized Moxfield username for direct public discovery and deck reads. Disabled by default. |
+| `MOXFIELD_APPROVED_DECK_URL` | Optional approved normalized HTTPS GET URL template containing `{id}`. The feed must be scoped to decks owned by `Philthy_Mofo`; it takes precedence over direct deck reads. |
+| `MOXFIELD_APPROVED_PROFILE_URL` | Optional approved HTTPS GET URL returning accessible authored-deck listings; `{profile}` expands to the username saved in **Add deck**. An endpoint without `{profile}` is pinned to `Philthy_Mofo`. |
+| `MOXFIELD_APPROVED_TOKEN` | Optional bearer token for the approved feed. Never sent to the browser. |
+| `MOXFIELD_APPROVED_USER_AGENT` | Optional identifier supplied or approved by the source operator. |
+| `MOXFIELD_MIN_REQUEST_INTERVAL_MS` | Minimum spacing between request starts; 100–60,000 ms. Default: 1,500 ms. |
+
+### Set up Favorites
+
+1. Open the **Favorites** section on the `Philthy_Mofo` Moxfield profile. Copy links only to decks owned by that account, not decks by other authors that also appear in Favorites.
+2. In Deck Ledger, open **Add deck → Import Favorites links**. Paste one full Moxfield deck URL per line. The list validates every nonblank line before saving, deduplicates deck IDs, and can be re-imported without changing snapshots or pause settings. One invalid line rejects the whole list.
+3. Use **Add deck** for a single URL, or **Manage favorites → Tracked roster** to favorite or unfavorite an existing record. Adding the same single URL twice leaves membership unchanged. Existing tracked decks start as nonfavorites after migration.
+
+Discovery is an authored-deck picker, **not** a Favorites feed. If permitted, use **Discover** on the `Philthy_Mofo` listing and select only an individual authored deck you confirmed in Favorites. No supported Favorites feed was verified. Pasted links and roster changes rely on the dashboard owner to confirm both ownership and Favorites membership; direct refresh separately checks deck ownership.
+
+The profile URL returns an array of `{ "id": "<22-character deck ID>", "name": "Deck name" }`; the feed handles pagination and visibility filtering. The deck URL returns one normalized snapshot. Example (**fixture**, not a real Moxfield response):
+
+```json
+{
+  "name": "Example deck",
+  "cards": [
+    {
+      "board": "main",
+      "name": "Forest",
+      "quantity": 3,
+      "printing": { "set": "FRC", "collector": "92", "finish": null },
+      "tags": null,
+      "manaCost": "",
+      "typeLine": "Basic Land — Forest"
+    }
+  ],
+  "completeBoards": ["main", "commander"],
+  "tagScope": null,
+  "colorIdentity": ["G"],
+  "price": null,
+  "averageManaValue": null,
+  "strategy": null
+}
+```
+
+- Boards: `decklist` (one combined primary list; no separate `main`/`commander`), `main`, `commander`, `companion`, `sideboard`, `maybeboard`. Put only verified complete boards in `completeBoards`, including explicitly empty ones. A complete, nonempty `main` or `decklist` is required. Use a single row per board/card/printing and return its total quantity. Printing can be `null`; known finishes are `nonfoil`, `foil`, or `etched`.
+- `tagScope: null` means coverage is unavailable. Otherwise use `deck`, `global`, `mixed`, or `unknown` only when the feed confirms complete tags on the primary boards, with `tags: []` for untagged cards. `unknown` means all captured labels are present but their scope is not established, not that coverage is uncertain. A successful refresh with missing or incomplete tag coverage still saves the decklist and shows tag scores and counts as **Unavailable**, instead of using older imported tags.
+- Optionally supply canonical `manaCost` (e.g. `"{2}{W/U}{B/P}"`), `typeLine` (e.g. `"Artifact Creature — Golem"`), and numeric `manaValue` per card. An empty mana cost means no cost; omitted or `null` metadata is unknown. Refresh and import may fill missing values using an exact printing lookup through Scryfall. Failed lookups do not block saving.
+- Color identity accepts `W`, `U` (blue), `B`, `R`, `G`; `[]` means verified colorless and `null` means unknown. A provider total is displayed only when it is in USD, has an ISO `asOf` timestamp, and attests `basis: "primary-selected-printings"` for all primary copies. Legacy prices without that basis are retained but not displayed. Reported `averageManaValue` fields are retained but do not replace the calculated averages. Feed requests do not follow redirects.
+
+### Import without API access
+
+1. Add an owned Favorites deck by URL, then open its detail page from the tracked roster.
+2. For a public list, use **More → Download / Export → Copy for Moxfield** and choose the public format in Deck Ledger. This imports quantities and printing IDs and separated boards when supplied. The app uses [Scryfall’s collection endpoint](https://scryfall.com/docs/api/cards/collection) to look up mana metadata and USD prices by exact set and collector number. It sends no deck names or tags. The export does not confirm tag coverage or color identity.
+3. To import tags, sign in to Moxfield as the deck owner (or have the owner send the text), open **Bulk Edit**, and copy its text with the inline `#Tag` labels. [Moxfield staff point to Bulk Edit for tag exports](https://moxfield.nolt.io/2064). Preserve the main list, put commander rows below `COMMANDER:` (include an empty heading for no commander), and place separately copied boards beneath `COMPANION:`, `SIDEBOARD:`, or `MAYBEBOARD:`. A line may contain multiple labels such as `2 Growth Spiral (RNA) 178 #Ramp #Card Draw`. Check the coverage box only if you verified that this copy contains all tags for those primary boards. Set the captured scope if known. A plain public export is not evidence of zero tags.
+4. Edit Strategy, scoring rules, and tag mappings independently of refreshes. Invalid imports identify a line without replacing existing data. When a successful approved snapshot exists, it is the source for current scores and counts. Owner imports remain available as a fallback for decks without a remote snapshot.
+
+## What was verified and what is unresolved
+
+- The signed-out [Philthy_Mofo profile](https://moxfield.com/users/Philthy_Mofo) showed a mature-content gate. Authorized discovery loaded **97 owned public decks** from Moxfield’s public author search. [Saruman Ponders His Orb](https://moxfield.com/decks/lMyb-i451E-gp4665s1CRA) was absent from that listing but accessible by URL. Its live API snapshot matched the public card groups: **11 Card Draw, 12 Ramp, 8 Removal** for those exact labels. These remained visible with global tags hidden and disappeared with deck tags hidden. Distinct labels such as `Ramp-`, `P-Control`, and `Win Con` remain distinct and can be mapped in the dashboard.
+- Saruman’s direct snapshot included 98 main-deck copies, one commander, two sideboard copies, and 246 maybeboard copies. Its clipboard export contained no inline tags; the direct response did. Automatic sync does not claim owner-global or private tag coverage.
+- The screenshot shows a Saruman mana value of **3.08**, matching Moxfield's displayed average without lands (**2.01** with lands). No Google Sheet is connected or included. **Rank, Total, Uniqueness, and the screenshot abbreviations C/X/P** remain unavailable; the dashboard does not assume spreadsheet formulas or chart definitions. The dashboard’s `C` devotion column explicitly counts `{C}` and does not interpret the screenshot abbreviation.
+
+### Analytics counting rules
+
+- **Primary deck:** Use the complete combined decklist when present, otherwise require complete main and commander boards. Sideboard, maybeboard, and companion never enter primary metrics. Only saved snapshots are read while browsing; a successful approved snapshot takes precedence over the text export.
+- **Devotion:** Count quantity-weighted `W/U/B/R/G` components of each mana-cost symbol once per color, including hybrid and Phyrexian symbols. Count standalone `{C}` separately. Generic costs and rules text do not contribute. All saved ` // ` cost faces contribute. Direct/printing metadata stores both faces for split cards and rooms, and the front or main face for layouts such as transforming, modal double-faced and Adventure cards. Missing costs make that deck’s devotion unavailable; an empty cost is known to have no symbols.
+- **Card types:** Count copies in each matching type, including Battle. An artifact creature counts in both types. Unknown type metadata makes the deck’s type counts unavailable.
+- **Tag scores and counts:** In **Manage favorites → Settings → Scoring rules**, edit the per-copy points for Draw, Ramp, Removal, and Protection. Rules match whole tags after trimming, Unicode NFC normalization, and case-insensitive comparison; `Ramp` and `Ramp-` are distinct. When several configured tags match a card in one role, only the highest weight applies to its copies. Plan (`P-`) and Flavor (`F-`) default to unweighted copy counts. Empty rules or incomplete tag coverage are **unavailable**; verified coverage without a match is **0**. Click a score or count to see the saved labels and contributors. Saving rules recalculates from existing snapshots without syncing.
+- **Deck price (USD):** Use a timestamped provider total only if it covers every selected printing and finish on the primary deck. Otherwise sum Scryfall’s quoted USD unit prices × quantity for those exact printings and finishes. An unknown finish or missing quote is not substituted. The detail view shows the price date, source, and priced-copy coverage; partial totals omit unpriced copies rather than treating them as free. Prices are saved during enrichment, not fetched while browsing.
+- **Mana curve and averages:** Use saved per-card mana values × quantity. The default excludes lands from both the numerator and denominator; add **Avg. Mana Value (With Lands)** under **More columns**. With lands uses their actual mana values, including zero when known. Missing required metadata makes the corresponding average and curve unavailable. Click either average for the same scope’s curve (bins 0–6 and 7+; fractional values use the lower bin). Split cards and rooms use the card’s combined mana value; Adventure and front/back cards use the canonical deck mana value. Reversible cards require an identified face or matching face metadata.
+
+### Comparison scope
+
+Search (name or strategy), commander color identity, and sync status filter the favorite set. The summary sums known counts, scores, and priced amounts, and takes the unweighted mean of available per-deck mana averages. Combined deck price counts shared copies in each deck; it is not collection value. Incomplete priced-copy coverage is labeled partial. The devotion chart covers favorites with complete costs, and role heatmaps compare with the filtered median, not quality. Selecting 2–4 favorites compares against all filtered favorites. Sorting and scrolling do not change these scopes. Dashboard and CSV share filters, visible columns, coverage, and the same summary.
+
+## Checks
+
+```sh
+npm run typecheck
+npm run build
+TEST_DATABASE_URL=postgresql://localhost/deck_ledger_test npm test
+```
+
+Use a disposable PostgreSQL database for the integration test. It creates and drops its own isolated schema, verifies migration defaults and snapshot preservation, authenticates a scheduler tick, and exercises a synthetic approved HTTP feed; it never calls Moxfield. Without `TEST_DATABASE_URL`, the PostgreSQL integration test is skipped.

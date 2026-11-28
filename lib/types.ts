@@ -1,0 +1,94 @@
+export const PROFILE = 'Philthy_Mofo';
+export const PROFILE_URL = `https://moxfield.com/users/${PROFILE}`;
+export const profileUrl = (profile: string) => `https://moxfield.com/users/${encodeURIComponent(profile)}`;
+export const deckUrl = (id: string) => `https://moxfield.com/decks/${id}`;
+export const COLORS = ['W', 'U', 'B', 'R', 'G'] as const;
+export type ManaColor = (typeof COLORS)[number];
+export const COLOR_NAMES: Record<ManaColor, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
+export const DEVOTION_COLORS = [...COLORS, 'C'] as const;
+export type DevotionColor = (typeof DEVOTION_COLORS)[number];
+export const DEVOTION_NAMES: Record<DevotionColor, string> = { ...COLOR_NAMES, C: 'Colorless' };
+export const CARD_TYPES = ['Land', 'Creature', 'Artifact', 'Enchantment', 'Instant', 'Sorcery', 'Planeswalker', 'Battle'] as const;
+export type CardType = (typeof CARD_TYPES)[number];
+export const BOARDS = ['decklist', 'main', 'commander', 'companion', 'sideboard', 'maybeboard'] as const;
+export type Board = (typeof BOARDS)[number];
+export const BOARD_NAMES: Record<Board, string> = { decklist: 'Deck list (roles not separated)', main: 'Main deck', commander: 'Commander', companion: 'Companion', sideboard: 'Sideboard', maybeboard: 'Maybeboard' };
+export const SCORED_ROLES = ['Card Draw', 'Ramp', 'Removal', 'Protection'] as const;
+export type ScoredRole = (typeof SCORED_ROLES)[number];
+export const COUNT_ROLES = ['Plan', 'Flavor'] as const;
+export const OTHER_TAG_COLUMNS = ['Vegetables', 'Win Conditions'] as const;
+export const TAG_COLUMNS = [...SCORED_ROLES, OTHER_TAG_COLUMNS[0], ...COUNT_ROLES, OTHER_TAG_COLUMNS[1]] as const;
+export const SCORE_LABELS: Record<ScoredRole, string> = {
+  'Card Draw': 'Draw pts', Ramp: 'Ramp pts', Removal: 'Removal pts', Protection: 'Protection pts',
+};
+export const isScoredRole = (role: unknown): role is ScoredRole => SCORED_ROLES.some(candidate => candidate === role);
+export const normalizeTag = (tag: string) => tag.trim().normalize('NFC').toLowerCase();
+export type WeightedTag = { tag: string; weight: number };
+export type ScoringRules = Record<ScoredRole, WeightedTag[]>;
+export const DEFAULT_SCORING_RULES: ScoringRules = {
+  'Card Draw': [{ tag: 'Card Draw', weight: 1 }, { tag: 'Card Draw-', weight: 0.5 }],
+  Ramp: [{ tag: 'Ramp', weight: 1 }, { tag: 'Ramp-', weight: 0.5 }],
+  Removal: [{ tag: 'Removal-', weight: 0.5 }, { tag: 'Removal', weight: 1 }, { tag: 'Removal+', weight: 1.5 }],
+  Protection: [{ tag: 'Protection', weight: 1 }, { tag: 'Protection-', weight: 0.5 }],
+};
+export type TagColumn = (typeof TAG_COLUMNS)[number];
+export type Mappings = Record<TagColumn, string[]>;
+export const DEFAULT_MAPPINGS: Mappings = {
+  'Card Draw': ['Card Draw'], Ramp: ['Ramp'], Removal: ['Removal'], Protection: ['Protection'],
+  Vegetables: ['Vegetables'], Plan: ['P-'], Flavor: ['F-'], 'Win Conditions': ['Win Conditions'],
+};
+export type TagScope = 'deck' | 'global' | 'mixed' | 'unknown';
+
+export type Printing = { set: string; collector: string; finish: 'nonfoil' | 'foil' | 'etched' | null };
+export type Card = {
+  board: Board;
+  name: string;
+  quantity: number;
+  printing: Printing | null;
+  tags: string[] | null;
+  // Missing/null metadata is unknown. An empty mana cost means the card has no mana cost.
+  manaCost?: string | null;
+  manaValue?: number | null;
+  typeLine?: string | null;
+  // Scryfall USD quote for this exact printing and selected finish.
+  priceUsd?: { cents: number; asOf: string };
+};
+export type Snapshot = {
+  name: string;
+  cards: Card[];
+  // Only boards the source confirms complete, including explicit empty boards.
+  completeBoards: Board[];
+  // Null means tag coverage is unknown, even if individual tags were observed.
+  tagScope: TagScope | null;
+  colorIdentity: ManaColor[] | null;
+  price: { amount: number; currency: string; vendor: string; basis?: 'primary-selected-printings'; asOf?: string } | null;
+  averageManaValue: { withLands: number | null; withoutLands: number | null } | null;
+  strategy: string | null;
+};
+export type DeckSummary = { id: string; name: string };
+export type TrackedDeck = {
+  id: string;
+  displayName: string | null;
+  strategy: string | null;
+  isFavorite: boolean;
+  paused: boolean;
+  remoteSnapshot: Snapshot | null;
+  importedSnapshot: Snapshot | null;
+  importedAt: string | null;
+  lastSuccess: string | null;
+  lastError: string | null;
+  lastAttempt: string | null;
+};
+export type Settings = {
+  profile: string;
+  intervalMinutes: number;
+  scheduled: boolean;
+  mappings: Mappings;
+  scoringRules: ScoringRules;
+  lastRun: string | null;
+  lastSuccess: string | null;
+  nextRun: string | null;
+};
+export type Discovery = { decks: DeckSummary[]; checkedAt: string | null; error: string | null };
+export type SourceStatus = { refresh: boolean; discovery: boolean };
+export const deckLabel = (deck: TrackedDeck) => deck.remoteSnapshot?.name ?? deck.importedSnapshot?.name ?? deck.displayName ?? `Deck ${deck.id}`;

@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteRows, filterRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, summarize, tagDetails } from '../lib/analytics';
+import { comparisonCsv } from '../lib/comparison-csv';
+import { parseOwnerExport } from '../lib/owner-export';
+import { CARD_TYPES, COLORS, DEFAULT_MAPPINGS, DEFAULT_SCORING_RULES, DEVOTION_COLORS, TAG_COLUMNS, type Card, type Snapshot, type TrackedDeck } from '../lib/types';
+
+// Synthetic owner-format sample. This is not a Philthy_Mofo deck or a Sheet row.
+const ownerText = `2 Growth Spiral (RNA) 178 #Ramp #Card Draw #Acceleration
+1 Forest (FRC) 92
+COMMANDER:
+1 Tatyova, Benthic Druid (DOM) 206 *F* #Vegetables
+SIDEBOARD:
+3 Opt (ELD) 59 #Card Draw
+MAYBEBOARD:
+1 Nature's Lore (DMC) 143 #Ramp`;
+
+function tracked(importedSnapshot: Snapshot | null, remoteSnapshot: Snapshot | null = null): TrackedDeck {
+  return { id: 'AAAAAAAAAAAAAAAAAAAAAA', displayName: null, strategy: null, isFavorite: true, paused: false, remoteSnapshot, importedSnapshot, importedAt: null, lastSuccess: null, lastError: null, lastAttempt: null };
+}
+
+const scoringSettings = { mappings: DEFAULT_MAPPINGS, scoringRules: DEFAULT_SCORING_RULES };
+const settings = {
+  ...scoringSettings,
+  scoringRules: { ...DEFAULT_SCORING_RULES, Ramp: [...DEFAULT_SCORING_RULES.Ramp, { tag: 'Acceleration', weight: 1 }] },
+};
+
+test('tag coverage distinguishes missing tags from zero and counts copies only once per mapped column', () => {
+  const missing = parseOwnerExport({ name: 'Fixture', mode: 'owner', text: ownerText, tagScope: null });
+  const tagged = parseOwnerExport({ name: 'Fixture', mode: 'owner', text: ownerText, tagScope: 'deck' });
+  assert.equal(analyticsRow(tracked(missing), settings).values.Removal, null);
+  assert.equal(analyticsRow(tracked(missing), settings).values.Ramp, null);
+  const detail = tagDetails(tracked(tagged), settings);
+  assert.equal(detail.columns.Removal.value, 0);
+  assert.equal(detail.columns.Ramp.value, 2);
+  assert.equal(detail.columns['Card Draw'].value, 2);
+  assert.equal(detail.columns.Vegetables.value, 1);
+  assert.deepEqual(detail.columns['Card Draw'].cards.map(card => card.name), ['Growth Spiral']);
+  assert.equal(detail.columns.Vegetables.cards[0].printing?.finish, 'foil');
+  assert.equal(analyticsRow(tracked(tagged), settings).values.total, null);
+});
+
+test('a public clipboard export keeps a combined list, known sideboard and unavailable commander/tag coverage', () => {
+  // Excerpt in verified first-party clipboard syntax, not a full real deck.
+  const snapshot = parseOwnerExport({ name: 'Public format sample', mode: 'public', tagScope: 'deck', text: '1 Jace, Multiverse Architect (FRC) 1 *F*\n3 Island (FRC) 89\n\nSIDEBOARD:\n1 Opt (ELD) 59' });
+  const { values } = analyticsRow(tracked(snapshot), scoringSettings);
+  assert.equal(values.deckCopies, 4);
+  assert.equal(values.sideboard, 1);
+  assert.equal(values.commander, null);
+  assert.equal(values.maybeboard, null);
+  assert.equal(values.Ramp, null);
+  assert.throws(() => parseOwnerExport({ name: 'Invalid', mode: 'owner', tagScope: null, text: '1 Island (FRC) 89\nSIDEBOARD:\nnot a quantity' }), /line 3/);
+});
+
+test('owner tags apply only without a remote snapshot; untagged syncs never reuse stale owner tags', () => {
+  const owner = parseOwnerExport({ name: 'Fixture', mode: 'owner', text: ownerText, tagScope: 'mixed' });
+  const source = { ...owner, tagScope: null, cards: owner.cards.map(card => ({ ...card, tags: null })) };
+  const imported = tagDetails(tracked(owner), settings);
+  assert.equal(imported.columns.Ramp.value, 2);
+  assert.equal(imported.source, 'Owner export');
+  assert.equal(imported.scope, 'mixed');
+  const untagged = tagDetails(tracked(owner, source), settings);
+  assert.ok(TAG_COLUMNS.every(column => untagged.columns[column].value === null));
+  assert.equal(untagged.source, null);
+  assert.equal(untagged.scope, null);
+  const remote = tagDetails(tracked(owner, { ...owner, tagScope: 'deck' }), settings);
+  assert.equal(remote.columns.Ramp.value, 2);
+  assert.equal(remote.source, 'Approved feed');
+  assert.equal(remote.scope, 'deck');
+});
+
+test('CSV neutralizes formula injection and missing mana costs never become colorless devotion', () => {
+  const imported = parseOwnerExport({ name: '=unsafe,"title"', mode: 'public', text: '1 Island', tagScope: null });
+  const row = analyticsRow(tracked(imported), settings);
+  const colorlessIdentity = { ...row, colorIdentity: [] };
+  assert.deepEqual(devotionDistribution([row, colorlessIdentity]), {
+    known: 0, symbols: 0, colors: DEVOTION_COLORS.map(color => ({ color, count: null, percent: null })),
+  });
+  assert.match(comparisonCsv(comparisonModel([row])), /"'=unsafe,""title""","Unavailable"/);
+});
+
+function metricCard(name: string, quantity: number, manaCost: string | null, typeLine: string | null, board: Card['board'] = 'main'): Card {
+  return { name, quantity, manaCost, typeLine, board, printing: null, tags: null };
+}
+
+function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'] = ['main', 'commander']): Snapshot {
+  return { name: 'Metadata fixture', cards, completeBoards, tagScope: null, colorIdentity: ['R'], price: null, averageManaValue: null, strategy: null };
+}
+
+test('verified metric columns replace the ambiguous sheet breakdown and spotlight tags', () => {
+  assert.deepEqual(DEFAULT_COLUMNS.filter(column => column.group === 'Moxfield Tags').map(column => column.id), ['Card Draw', 'Ramp', 'Removal', 'Protection', 'Plan', 'Flavor']);
+  assert.deepEqual(COLUMNS.filter(column => column.group === 'Devotion').map(column => column.id), DEVOTION_COLORS.map(color => `devotion${color}`));
+  assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(column => column.id), CARD_TYPES.map(type => `type${type}`));
+  assert.ok(!COLUMNS.some(column => column.id === 'cardBreakdown'));
+});
+
+test('devotion counts cost symbols and copies, includes commander and lands, and excludes non-primary boards', () => {
+  const snapshot = metricSnapshot([
+    metricCard('Hybrid fixture', 2, '{2/W}{W/U}{B/P}{R/G/P}{W}{W}', 'Artifact Creature Battle — Golem'),
+    metricCard('Commander fixture', 1, '{G}{U/P}', 'Legendary Enchantment Creature — God', 'commander'),
+    metricCard('Land fixture', 3, '', 'Basic Land — Forest'),
+    metricCard('Spell fixture', 2, '{3}{C}{S}{X}', 'Instant'),
+    metricCard('Sorcery fixture', 1, '{2}', 'Sorcery'),
+    metricCard('Walker fixture', 1, '{1}{R}', 'Legendary Planeswalker — Test'),
+    metricCard('Sideboard unknown', 9, null, null, 'sideboard'),
+    metricCard('Companion unknown', 1, null, null, 'companion'),
+    metricCard('Maybe unknown', 9, null, null, 'maybeboard'),
+  ]);
+  const { values } = analyticsRow(tracked(snapshot), settings);
+  assert.deepEqual(COLORS.map(color => values[`devotion${color}`]), [8, 3, 2, 3, 3]);
+  assert.equal(values.devotionC, 2);
+  assert.deepEqual(CARD_TYPES.map(type => values[`type${type}`]), [3, 3, 2, 1, 2, 1, 1, 2]);
+  assert.equal(values.deckCopies, 10);
+  for (const id of ['rank', 'total', 'uniqueness']) assert.equal(values[id], null);
+});
+
+test('both split halves contribute devotion and distinct types, once per copy per type', () => {
+  const split = metricCard('Split fixture', 2, '{W/U} // {2}{R}', 'Instant // Sorcery');
+  const room = metricCard('Room fixture', 1, '{U} // {2}{U}', 'Enchantment — Room // Enchantment — Room');
+  const { values } = analyticsRow(tracked(metricSnapshot([split, room])), settings);
+  assert.deepEqual([values.devotionW, values.devotionU, values.devotionR], [2, 4, 2]);
+  assert.deepEqual([values.typeInstant, values.typeSorcery, values.typeEnchantment], [2, 2, 1]);
+});
+
+test('each metric group distinguishes real zero, missing metadata, and malformed metadata independently', () => {
+  const card = metricCard('Colorless fixture', 2, '', 'Artifact — Equipment');
+  const row = (changes: Partial<Card>) => analyticsRow(tracked(metricSnapshot([{ ...card, ...changes }])), settings);
+  assert.deepEqual(COLORS.map(color => row({}).values[`devotion${color}`]), [0, 0, 0, 0, 0]);
+  assert.equal(row({}).values.typeCreature, 0);
+  for (const manaCost of [null, undefined, 'Add {W}', '{Q}', '{W} garbage', '{W', ' ']) {
+    const { values } = row({ manaCost });
+    assert.ok(COLORS.every(color => values[`devotion${color}`] === null));
+    assert.equal(values.typeArtifact, 2);
+  }
+  for (const typeLine of [null, undefined, '', ' ', 'not a type', 'Creature-ish']) {
+    const { values } = row({ manaCost: '{G}', typeLine });
+    assert.ok(CARD_TYPES.every(type => values[`type${type}`] === null));
+    assert.equal(values.devotionG, 2);
+  }
+  assert.equal(row({ typeLine: 'Creature — Artifact Enchantment' }).values.typeArtifact, 0);
+  assert.equal(row({ typeLine: 'Artifact Artifact Creature — Golem' }).values.typeArtifact, 2);
+});
+
+test('only complete primary boards yield metrics, including complete empty or combined lists', () => {
+  const cards = [metricCard('Commander', 1, '{W}', 'Creature', 'commander')];
+  for (const boards of [[], ['main'], ['commander']] satisfies Snapshot['completeBoards'][]) {
+    const { values } = analyticsRow(tracked(metricSnapshot(cards, boards)), settings);
+    assert.equal(values.devotionW, null);
+    assert.equal(values.typeCreature, null);
+  }
+  const empty = analyticsRow(tracked(metricSnapshot([])), settings);
+  assert.equal(empty.values.devotionW, 0);
+  assert.equal(empty.values.typeLand, 0);
+  const combined = analyticsRow(tracked(metricSnapshot([
+    metricCard('Combined card', 3, '{U}', 'Creature', 'decklist'),
+    metricCard('Separate card must not duplicate combined list', 3, '{U}', 'Creature'),
+  ], ['decklist'])), settings);
+  assert.equal(combined.values.devotionU, 3);
+  assert.equal(combined.values.typeCreature, 3);
+});
+
+test('totals and devotion distribution omit missing observations without claiming full coverage', () => {
+  const known = analyticsRow(tracked(metricSnapshot([metricCard('Known', 2, '{W/U}{G/P}{C}', 'Artifact Creature')])), settings);
+  const zero = analyticsRow(tracked(metricSnapshot([metricCard('Zero', 3, '', 'Land')])), settings);
+  const unknown = analyticsRow(tracked(metricSnapshot([metricCard('Unknown cost and type', 1, null, null)])), settings);
+  const totals = summarize([known, zero, unknown]);
+  assert.deepEqual(DEVOTION_COLORS.map(color => totals[`devotion${color}`]), [2, 2, 0, 0, 2, 2]);
+  assert.equal(totals.typeCreature, 2);
+  assert.equal(totals.typeLand, 3);
+  assert.equal(totals.Removal, null);
+  const distribution = devotionDistribution([known, zero, unknown]);
+  assert.equal(distribution.known, 2);
+  assert.equal(distribution.symbols, 8);
+  assert.deepEqual(distribution.colors.map(color => color.percent), [25, 25, 0, 0, 25, 25]);
+  assert.equal(devotionDistribution([zero]).colors[0].percent, null);
+  assert.equal(summarize([]).devotionW, null);
+  const csv = comparisonCsv(comparisonModel([known, unknown], { columnIds: ['devotionW'] }));
+  assert.match(csv, /^"Deck","W Devotion"/);
+  assert.doesNotMatch(csv, /Artifact|Rank/);
+});
+
+test('filters scope every observation, while sorting cannot change totals, coverage, or benchmark medians', () => {
+  function deck(id: string, quantity: number | null, colorIdentity: Snapshot['colorIdentity'] = ['R']): TrackedDeck {
+    const card = { ...metricCard('Role Test', quantity ?? 1, quantity === null ? null : '{R}', 'Creature'), tags: quantity === null ? null : ['Removal'], manaValue: quantity === null ? null : 2 };
+    const snapshot = { ...metricSnapshot([card]), name: `Match ${id}`, colorIdentity, tagScope: quantity === null ? null : 'deck', averageManaValue: { withLands: quantity, withoutLands: null } } satisfies Snapshot;
+    return { ...tracked(snapshot), id };
+  }
+  const rows = favoriteRows([
+    deck('low', 1), deck('high', 7), deck('unknown', null),
+    deck('blue', 45, ['U']), { ...deck('legacy', 99), isFavorite: false },
+    { ...deck('paused', 50), paused: true }, { ...deck('different name', 80), strategy: 'Side project', importedSnapshot: { ...deck('different', 80).importedSnapshot!, name: 'Elsewhere' } },
+  ], settings);
+  const filtered = filterRows(rows, { search: ' match ', color: 'R', status: 'Imported' });
+  assert.deepEqual(filtered.map(row => row.id), ['low', 'high', 'unknown']);
+  assert.deepEqual(filterRows(rows, { search: 'Side project' }).map(row => row.id), ['different name']);
+  const reversed = [...filtered].reverse();
+  assert.deepEqual(summarize(reversed), summarize(filtered));
+  assert.deepEqual(devotionDistribution(reversed), devotionDistribution(filtered));
+  assert.deepEqual(comparisonBenchmark(reversed), comparisonBenchmark(filtered));
+  assert.equal(summarize(filtered).mvWithLands, 2);
+  assert.equal(summarize(filtered).mvWithoutLands, 2);
+  assert.equal(summarize(filtered).Removal, 8);
+  assert.equal(devotionDistribution(filtered).symbols, 8);
+  const benchmark = comparisonBenchmark(filtered);
+  assert.equal(benchmark.sample, 3);
+  assert.deepEqual(benchmark.metrics.Removal, { known: 2, median: 4, min: 1, max: 7 });
+  assert.equal(benchmark.curve[2].median, 4);
+  assert.equal(metricStats(filtered, 'Ramp').median, 0);
+  assert.deepEqual([1, 4, 7, null].map(value => heatBand(value, benchmark.metrics.Removal)), [-2, 0, 2, 0]);
+});
+
+test('mana curve uses stored values and quantities, never needing a land value', () => {
+  const cards = [
+    metricCard('Land and creature', 20, null, 'Land Creature'),
+    { ...metricCard('Two drop', 3, '{1}{U}', 'Creature'), manaValue: 2 },
+    { ...metricCard('Commander', 1, '{6}{R}', 'Creature', 'commander'), manaValue: 7 },
+    { ...metricCard('Zero drop', 2, '{0}', 'Artifact'), manaValue: 0 },
+    metricCard('Unknown sideboard', 10, null, null, 'sideboard'),
+  ];
+  assert.deepEqual(manaDetails(metricSnapshot(cards)).withoutLands.curve, [2, 0, 3, 0, 0, 0, 0, 1]);
+  assert.equal(manaDetails(metricSnapshot(cards, ['main'])).withoutLands.curve, null);
+  assert.equal(manaDetails(metricSnapshot([...cards, metricCard('Unknown value', 1, '{3}', 'Instant')])).withoutLands.curve, null);
+  assert.equal(manaDetails(metricSnapshot([...cards, metricCard('Unknown type', 1, '{3}', null)])).withoutLands.curve, null);
+});
+
+function taggedCard(name: string, quantity: number, tags: string[] | null, board: Card['board'] = 'main'): Card {
+  return { ...metricCard(name, quantity, '', 'Creature', board), tags };
+}
+
+test('saved Huatli contribution quantities produce exact half-point scores and role statistics', () => {
+  const cards = [
+    taggedCard('Minus draw', 13, [' card draw- ']),
+    taggedCard('Regular draw', 9, ['Card Draw'], 'commander'),
+    taggedCard('Minus removal', 10, ['Removal-']),
+    taggedCard('Plus removal', 2, ['Removal+']),
+    taggedCard('Excluded', 70, ['Card Draw', 'Removal'], 'maybeboard'),
+  ];
+  const deck = tracked({ ...metricSnapshot(cards), tagScope: 'deck' });
+  const draw = tagDetails(deck, scoringSettings).columns['Card Draw'];
+  assert.equal(draw.value, 15.5);
+  assert.equal(scoreFormula(draw), '(9 × 1) + (13 × 0.5) = 15.5');
+  assert.deepEqual(draw.cards.map(({ chosen, contribution }) => [chosen, contribution]), [
+    [{ tag: ' card draw- ', weight: 0.5 }, 6.5],
+    [{ tag: 'Card Draw', weight: 1 }, 9],
+  ]);
+  assert.equal(analyticsRow(deck, scoringSettings).values.Removal, 8);
+  const extraRemoval = tracked({ ...metricSnapshot([...cards, taggedCard('Regular removal', 3, ['Removal'])]), tagScope: 'deck' });
+  assert.equal(analyticsRow(extraRemoval, scoringSettings).values.Removal, 11);
+
+  const half = tracked({ ...metricSnapshot([taggedCard('One minus draw', 1, ['Card Draw-'])]), tagScope: 'deck' });
+  const rows = favoriteRows([deck, half, tracked(null)], scoringSettings);
+  assert.deepEqual(rows.map(row => row.values['Card Draw']), [15.5, 0.5, null]);
+  assert.equal(summarize([rows[0], rows[2]])['Card Draw'], 15.5);
+  assert.deepEqual(metricStats(rows, 'Card Draw'), { known: 2, median: 8, min: 0.5, max: 15.5 });
+  const csv = comparisonCsv(comparisonModel(rows, { columnIds: ['Card Draw'] }));
+  assert.equal(csv, '"Deck","Draw pts"\r\n"Metadata fixture","15.5"\r\n"Metadata fixture","0.5"\r\n"Deck AAAAAAAAAAAAAAAAAAAAAA","Unavailable"\r\n"Known totals / MV means","16"\r\n');
+});
+
+test('whole tags, highest-weight conflicts, and raw copy roles are independent', () => {
+  const deck = tracked({ ...metricSnapshot([
+    taggedCard('Conflict', 1, ['Removal-', 'Removal', 'Removal+', 'Card Draw-', 'CARD DRAW-', 'P-', 'F-']),
+    taggedCard('Raw copies', 3, ['P-', 'F-']),
+    taggedCard('Unmapped', 7, ['Indestructible-', 'P-Damage', 'F-Blink']),
+  ]), tagScope: 'deck' });
+  const { columns } = tagDetails(deck, scoringSettings);
+  assert.equal(columns.Removal.value, 1.5);
+  const removal = columns.Removal.cards[0];
+  assert.equal(removal.conflict, true);
+  assert.deepEqual(removal.matched, [
+    { tag: 'Removal-', weight: 0.5 }, { tag: 'Removal', weight: 1 }, { tag: 'Removal+', weight: 1.5 },
+  ]);
+  assert.deepEqual(removal.chosen, { tag: 'Removal+', weight: 1.5 });
+  assert.equal(removal.contribution, 1.5);
+  assert.equal(columns['Card Draw'].value, 0.5);
+  assert.equal(columns['Card Draw'].cards[0].conflict, false);
+  assert.equal(columns.Plan.value, 4);
+  assert.equal(columns.Flavor.value, 4);
+  assert.deepEqual(columns.Plan.cards[1].matched, [{ tag: 'P-', weight: 1 }]);
+  assert.deepEqual(columns.Flavor.cards[1].matched, [{ tag: 'F-', weight: 1 }]);
+  assert.deepEqual(columns.Ramp, { value: 0, cards: [] });
+
+  const explicit = {
+    mappings: { ...scoringSettings.mappings, Plan: ['P-Damage'] },
+    scoringRules: { ...scoringSettings.scoringRules, Ramp: [{ tag: 'Indestructible', weight: 1 }], Removal: [] },
+  };
+  const edited = tagDetails(deck, explicit).columns;
+  assert.equal(edited.Plan.value, 7);
+  assert.equal(edited.Ramp.value, 0);
+  assert.deepEqual(edited.Removal, { value: null, cards: [] });
+
+  const coverage = tagDetails(tracked({ ...metricSnapshot([taggedCard('Unknown', 1, null)]), tagScope: 'deck' }), scoringSettings);
+  assert.deepEqual(coverage.columns['Card Draw'], { value: null, cards: [] });
+  assert.deepEqual(coverage.columns.Plan, { value: null, cards: [] });
+});
+
+test('prices exact primary printing copies, keeps partial totals explicit, and requires a verified basis for reported totals', () => {
+  const at = '2026-11-28T04:00:00.000Z';
+  const quoted = (name: string, quantity: number, cents: number | null, board: Card['board'] = 'main'): Card => ({
+    ...metricCard(name, quantity, '', 'Creature', board),
+    printing: { set: 'tst', collector: name, finish: 'foil' },
+    ...(cents === null ? {} : { priceUsd: { cents, asOf: at } }),
+  });
+  const snapshot: Snapshot = {
+    ...metricSnapshot([quoted('Two copies', 2, 125), quoted('Unknown price', 3, null),
+      quoted('Commander', 1, 400, 'commander'), quoted('Sideboard', 20, 1000, 'sideboard')]),
+    price: { amount: 999, currency: 'USD', vendor: 'Unscoped' },
+  };
+  const result = priceDetails(snapshot);
+  assert.deepEqual([result.cents, result.pricedCopies, result.totalCopies, result.partial, result.source, result.asOf],
+    [650, 3, 6, true, 'Scryfall', at]);
+  assert.deepEqual(result.contributors.map(entry => [entry.card.name, entry.unitCents, entry.card.quantity, entry.totalCents]),
+    [['Commander', 400, 1, 400], ['Two copies', 125, 2, 250]]);
+  assert.equal(analyticsRow(tracked(null, snapshot), scoringSettings).values.price, 650);
+  assert.equal(priceDetails({ ...snapshot, completeBoards: ['main'] }).cents, null);
+  assert.equal(priceDetails(metricSnapshot([quoted('No quote', 1, null)])).cents, null);
+  const verified = priceDetails({ ...snapshot, price: { amount: 32.5, currency: 'USD', vendor: 'Verified vendor', asOf: at, basis: 'primary-selected-printings' } });
+  assert.deepEqual([verified.cents, verified.pricedCopies, verified.partial, verified.reported, verified.source], [3250, 6, false, true, 'Verified vendor']);
+  assert.deepEqual(verified.contributors, []);
+});
+
+test('mana averages weight copies, include actual land mana values, and exclude non-primary boards', () => {
+  const land = { ...metricCard('Nonzero land', 3, '', 'Land'), manaValue: 1 };
+  const spell = { ...metricCard('Split spell', 2, '{1}{R} // {2}{U}', 'Instant // Sorcery'), manaValue: 5 };
+  const commander = { ...metricCard('Commander', 1, '{2}{R}', 'Legendary Creature', 'commander'), manaValue: 3 };
+  const side = { ...metricCard('Ignored', 6, null, null, 'sideboard'), manaValue: 20 };
+  const snapshot = { ...metricSnapshot([land, spell, commander, side]), averageManaValue: { withLands: 99, withoutLands: 99 } };
+  const row = analyticsRow(tracked(null, snapshot), scoringSettings);
+  assert.equal(row.values.mvWithLands, 16 / 6);
+  assert.equal(row.values.mvWithoutLands, 13 / 3);
+  assert.deepEqual(manaDetails(snapshot), {
+    withLands: { average: 16 / 6, curve: [0, 3, 0, 1, 0, 2, 0, 0], copies: 6 },
+    withoutLands: { average: 13 / 3, curve: [0, 0, 0, 1, 0, 2, 0, 0], copies: 3 },
+  });
+  const missingLand = analyticsRow(tracked(null, metricSnapshot([{ ...land, manaValue: null }, spell, commander])), scoringSettings);
+  assert.equal(missingLand.values.mvWithLands, null);
+  assert.equal(missingLand.values.mvWithoutLands, 13 / 3);
+  const missingType = analyticsRow(tracked(null, metricSnapshot([{ ...land, typeLine: null }, spell, commander])), scoringSettings);
+  assert.equal(missingType.values.mvWithLands, 16 / 6);
+  assert.equal(missingType.values.mvWithoutLands, null);
+});
+
+test('a scoped comparison resolves dashboard and export metrics with the same coverage and raw means', () => {
+  function deck(id: string, price: number | null, manaValue: number | null, quantity: number, isFavorite = true) {
+    const snapshot = { ...metricSnapshot([{
+      ...metricCard('Fixture', quantity, null, 'Creature'), manaValue,
+      printing: { set: 'tst', collector: '1', finish: 'nonfoil' },
+      ...(price === null ? {} : { priceUsd: { cents: price, asOf: '2026-11-28T00:00:00.000Z' } }),
+    }]), name: id } satisfies Snapshot;
+    return { ...tracked(null, snapshot), id, isFavorite };
+  }
+  const rows = favoriteRows([
+    deck('In one', 125, 1, 3), deck('In two', 100, 2.125, 1), deck('In unknown', null, null, 1),
+    deck('Out', 333, 6, 2), deck('In nonfavorite', 333, 6, 2, false),
+  ], scoringSettings);
+  const filters = { search: 'in ', color: 'R', status: 'Synced' };
+  // The dashboard sends its resolved visible column IDs to the CSV adapter.
+  const view = comparisonModel(rows, { filters, extraColumns: ['mvWithLands'], selectedIds: ['In two', 'Out'] });
+  const exportView = comparisonModel(rows, { filters, columnIds: view.columns.map(column => column.id) });
+  assert.deepEqual(view.rows.map(row => row.id), ['In one', 'In two', 'In unknown']);
+  assert.deepEqual(view.selected.map(row => row.id), ['In two']);
+  assert.deepEqual(exportView.columns, view.columns);
+  assert.deepEqual(exportView.summary, view.summary);
+  assert.deepEqual(exportView.priceCoverage, { pricedCopies: 4, totalCopies: 5, partial: true, pricedDecks: 2, totalDecks: 3 });
+  assert.deepEqual(view.manaCoverage, { mvWithLands: 2, mvWithoutLands: 2 });
+  assert.equal(view.summary.price, 475);
+  assert.equal(view.summary.mvWithoutLands, 1.5625);
+  assert.equal(view.summary.mvWithLands, 1.5625);
+  assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithoutLands'] })), [
+    '"Deck","Deck Price (USD)","Avg. Mana Value (Without Lands)"',
+    '"In one","$3.75","1.00"',
+    '"In two","$1.00","2.13"',
+    '"In unknown","Unavailable","Unavailable"',
+    '"Known totals / MV means (combined deck price, not collection value)","$4.75 (partial; 4/5 copies priced)","1.56"',
+    '',
+  ].join('\r\n'));
+  assert.ok(!comparisonModel(rows).columns.some(column => column.id === 'mvWithLands'));
+});

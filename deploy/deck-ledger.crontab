@@ -1,0 +1,5 @@
+# Install in the app service account's crontab. Adapt path to app and Node 22.
+# The app's .env must be private and contain SYNC_CRON_KEY and optionally SYNC_ORIGIN.
+# Each tick checks PostgreSQL's configured interval (daily by default).
+PATH=/usr/local/bin:/usr/bin:/bin
+* * * * * cd /srv/deck-ledger && npm run --silent sync:scheduled
