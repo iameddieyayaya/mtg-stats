@@ -1,16 +1,17 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { PoolClient } from 'pg';
 import { enrichCardMetadata } from './card-metadata';
-import { db } from './store';
-import { fetchDeck, fetchProfile, SourceError, sourceStatus } from './source';
+import { db, reconcileFavorites } from './store';
+import { fetchDeck, fetchFavorites, fetchProfile, SourceError, sourceStatus } from './source';
 import type { Card } from './types';
 
 type Mode = 'scheduled' | 'all' | 'deck' | 'discover';
 export type SyncResult = {
-  status: 'done' | 'busy' | 'disabled' | 'limited' | 'idle' | 'not-favorite';
+  status: 'done' | 'busy' | 'disabled' | 'limited' | 'idle' | 'not-favorite' | 'favorites-unavailable';
   refreshed: number;
   failed: number;
   discovered: boolean;
+  favorites?: { added: number; removed: number };
 };
 const LOCK_ID = 542801;
 const LOCK_SCOPE = 1;
@@ -38,7 +39,8 @@ export async function runSync(mode: Mode, id?: string): Promise<SyncResult> {
   if (mode === 'deck' && !(await db().query('SELECT 1 FROM tracked_decks WHERE id = $1 AND is_favorite', [id])).rowCount) {
     return { ...result, status: 'not-favorite' };
   }
-  const needsDecks = sourceStatus().refresh && mode !== 'discover';
+  const source = sourceStatus();
+  const needsDecks = source.refresh && mode !== 'discover';
   const needsDiscovery = mode === 'scheduled' || mode === 'discover';
   if (!needsDecks && !needsDiscovery) return { ...result, status: 'disabled' };
 
@@ -49,17 +51,31 @@ export async function runSync(mode: Mode, id?: string): Promise<SyncResult> {
     const lock = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1, $2) AS locked', [LOCK_ID, LOCK_SCOPE]);
     locked = lock.rows[0].locked;
     if (!locked) return { ...result, status: 'busy' };
-    const { rows: [settings] } = await client.query<{ profile: string; profile_token: string; scheduled: boolean; discovery_due: boolean }>(`SELECT profile, profile_token, scheduled,
-      coalesce(discovery_attempt_clock + interval_minutes * interval '1 minute' <= now(), true) AS discovery_due FROM dashboard_settings`);
+    const { rows: [settings] } = await client.query<{
+      profile: string; profile_token: string; scheduled: boolean; discovery_due: boolean; favorites_due: boolean;
+    }>(`SELECT profile, profile_token, scheduled,
+      coalesce(discovery_attempt_clock + interval_minutes * interval '1 minute' <= now(), true) AS discovery_due,
+      coalesce(favorites_attempt_clock + interval_minutes * interval '1 minute' <= now(), true) AS favorites_due FROM dashboard_settings`);
     if (mode === 'scheduled' && !settings.scheduled) return result;
     const discoveryEnabled = needsDiscovery && sourceStatus(settings.profile).discovery;
     if (!needsDecks && !discoveryEnabled) return { ...result, status: 'disabled' };
+    if (source.favorites && (mode === 'all' || (mode === 'scheduled' && settings.favorites_due))) {
+      if (!await reserveRequest(client)) return { ...result, status: 'limited' };
+      try {
+        result.favorites = await reconcileFavorites(client, await fetchFavorites());
+      } catch (error) {
+        if (!(error instanceof SourceError)) throw error;
+        if (await recordBackoff(client, error)) return { ...result, status: 'limited' };
+        await client.query('UPDATE dashboard_settings SET favorites_attempt_clock = now()');
+        return { ...result, status: 'favorites-unavailable' };
+      }
+    }
     const targets = needsDecks ? (await client.query<{ id: string; tracking_token: string }>(`SELECT id, tracking_token FROM tracked_decks, dashboard_settings
       WHERE is_favorite AND CASE WHEN $1 = 'deck' THEN id = $2 ELSE NOT paused END
       AND ($1 <> 'scheduled' OR attempt_clock IS NULL OR attempt_clock + interval_minutes * interval '1 minute' <= now())
       ORDER BY attempt_clock NULLS FIRST, added_at, id`, [mode, id ?? null])).rows : [];
     const discover = discoveryEnabled && (mode === 'discover' || settings.discovery_due);
-    if (!targets.length && !discover) return result;
+    if (!targets.length && !discover && !result.favorites) return result;
 
     for (const deck of targets) {
       if (!await reserveRequest(client)) { result.status = 'limited'; return result; }

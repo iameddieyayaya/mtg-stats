@@ -93,5 +93,5 @@ export type Settings = {
   nextRun: string | null;
 };
 export type Discovery = { decks: DeckSummary[]; checkedAt: string | null; error: string | null };
-export type SourceStatus = { refresh: boolean; discovery: boolean };
+export type SourceStatus = { refresh: boolean; discovery: boolean; favorites: boolean };
 export const deckLabel = (deck: TrackedDeck) => deck.remoteSnapshot?.name ?? deck.importedSnapshot?.name ?? deck.displayName ?? `Deck ${deck.id}`;

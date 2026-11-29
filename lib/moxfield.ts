@@ -5,6 +5,7 @@ import { COLORS, type Card, type DeckSummary, type Printing, type Snapshot } fro
 const host = 'https://api2.moxfield.com';
 export const LIST_PAGE_SIZE = 100;
 const MAX_LIST_PAGES = 100;
+const FAVORITES_PAGE_SIZE = 12;
 const primaryBoards = { mainboard: 'main', commanders: 'commander', companions: 'companion', sideboard: 'sideboard', maybeboard: 'maybeboard' } as const;
 const deckId = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
 const text = z.string().trim().min(1).max(500);
@@ -27,11 +28,18 @@ const deckSchema = z.object({
   colorIdentity: z.array(z.enum(COLORS)).max(COLORS.length).nullish(),
 });
 const tagMapSchema = z.record(z.string().min(1).max(500), z.array(text).max(200));
+const listingDeck = z.object({ publicId: deckId, name: text, visibility: z.string(), createdByUser: owner, format: text });
 const pageSchema = z.object({
   pageNumber: z.number().int().positive(),
   totalPages: z.number().int().min(0).max(MAX_LIST_PAGES),
   totalResults: z.number().int().min(0).max(LIST_PAGE_SIZE * MAX_LIST_PAGES),
-  data: z.array(z.object({ publicId: deckId, name: text, visibility: z.string(), createdByUser: owner, format: text })).max(LIST_PAGE_SIZE),
+  data: z.array(listingDeck).max(LIST_PAGE_SIZE),
+});
+const favoritesSchema = pageSchema.extend({
+  pageNumber: z.literal(1),
+  pageSize: z.literal(FAVORITES_PAGE_SIZE),
+  data: z.array(listingDeck).max(FAVORITES_PAGE_SIZE),
+  pinned: z.array(listingDeck).max(100),
 });
 const finishes: Record<string, Printing['finish']> = { nonFoil: 'nonfoil', foil: 'foil', etched: 'etched' };
 
@@ -52,6 +60,37 @@ export function moxfieldListingUrl(profile: string, page: number) {
   return url;
 }
 
+export function moxfieldFavoritesUrl(profile: string) {
+  const url = moxfieldListingUrl(profile, 1);
+  url.searchParams.set('pageSize', String(FAVORITES_PAGE_SIZE));
+  url.searchParams.set('includePinned', 'true');
+  url.searchParams.set('showIllegal', 'true');
+  url.searchParams.set('board', 'mainboard');
+  return url;
+}
+
+function isOwnedPublicDeck(deck: z.infer<typeof listingDeck>, profile: string) {
+  return deck.visibility === 'public' && moxfieldMatchesProfile(deck.createdByUser.userName, profile) && deck.format.toLowerCase() !== 'package';
+}
+
+export function normalizeMoxfieldFavorites(raw: unknown, profile: string): DeckSummary[] {
+  const result = favoritesSchema.safeParse(raw);
+  if (!result.success) throw new Error('Moxfield did not return a valid Favorites list.');
+  const { data, pinned, totalPages, totalResults } = result.data;
+  const expectedPages = Math.ceil(totalResults / FAVORITES_PAGE_SIZE);
+  if ((totalPages !== expectedPages && !(expectedPages === 0 && totalPages === 1)) || data.length !== Math.min(totalResults, FAVORITES_PAGE_SIZE)) {
+    throw new Error('Moxfield returned an incomplete Favorites listing.');
+  }
+  const decks: DeckSummary[] = [];
+  const ids = new Set<string>();
+  for (const deck of pinned) {
+    if (ids.has(deck.publicId)) throw new Error('Moxfield returned duplicate Favorites.');
+    ids.add(deck.publicId);
+    if (isOwnedPublicDeck(deck, profile)) decks.push({ id: deck.publicId, name: deck.name });
+  }
+  return decks;
+}
+
 export function normalizeMoxfieldPage(raw: unknown, profile: string, page: number) {
   const result = pageSchema.safeParse(raw);
   if (!result.success) throw new Error('Moxfield returned an invalid public listing.');
@@ -62,7 +101,7 @@ export function normalizeMoxfieldPage(raw: unknown, profile: string, page: numbe
     throw new Error('Moxfield listing pagination changed during discovery.');
   }
   const decks: DeckSummary[] = value.data
-    .filter(deck => deck.visibility === 'public' && moxfieldMatchesProfile(deck.createdByUser.userName, profile) && deck.format.toLowerCase() !== 'package')
+    .filter(deck => isOwnedPublicDeck(deck, profile))
     .map(deck => ({ id: deck.publicId, name: deck.name }));
   return { decks, observedIds: value.data.map(deck => deck.publicId), totalPages: value.totalPages, totalResults: value.totalResults };
 }

@@ -24,16 +24,18 @@ function syncFeedback(result: SyncResult, discovery = false) {
   if (result.status === 'disabled') return { error: true, text: 'No approved source is configured. You can still import a Moxfield export from a deck’s detail page.' };
   if (result.status === 'limited') return { error: true, text: `Source rate limit reached. ${result.refreshed} refreshed; remaining requests will wait for the upstream retry window.` };
   if (result.status === 'not-favorite') return { error: true, text: 'Only tracked favorites can be refreshed.' };
+  if (result.status === 'favorites-unavailable') return { error: true, text: 'Moxfield Favorites could not be verified. Your saved Favorites and snapshots were kept.' };
   if (result.status === 'idle') return { error: false, text: 'No decks are eligible for refresh.' };
   if (discovery) return result.discovered ? { error: false, text: 'Profile listings refreshed.' } : { error: true, text: 'Profile listings could not be refreshed. The last available listings are retained.' };
-  return { error: result.failed > 0, text: `${result.refreshed} refreshed · ${result.failed} failed${result.failed ? '. Previous successful snapshots were kept.' : '.'}` };
+  const membership = result.favorites ? ` · ${result.favorites.added} added to Favorites · ${result.favorites.removed} removed from Favorites` : '';
+  return { error: result.failed > 0, text: `${result.refreshed} refreshed · ${result.failed} failed${membership}${result.failed ? '. Previous successful snapshots were kept.' : '.'}` };
 }
 
 export async function mutate(form: FormData): Promise<void> {
   const op = field(form, 'op');
   if (op === 'login') {
     const key = field(form, 'key');
-    if (key.length > 512 || !await login(key)) feedback('/', 'error', loginMode() === 'demo' ? 'Invalid demo password.' : 'Invalid owner key.');
+    if (key.length > 512 || !await login(key)) feedback('/', 'error', loginMode() === 'demo' ? 'Invalid demo password.' : 'Invalid owner password.');
     redirect('/');
   }
   if (op === 'logout') {

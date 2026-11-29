@@ -77,7 +77,7 @@ test('Favorites URL parsing ignores blank lines, deduplicates IDs and reports in
   assert.throws(() => parseFavoriteUrls(' \r\n '), /at least one/);
 });
 
-test('tracked deck lifecycle, cron due state, concurrent runs and failed refreshes use durable PostgreSQL state', { skip: !databaseUrl && 'Set TEST_DATABASE_URL for PostgreSQL integration.', timeout: 25_000 }, async () => {
+test('tracked deck lifecycle, cron due state, concurrent runs and failed refreshes use durable PostgreSQL state', { skip: !databaseUrl && 'Set TEST_DATABASE_URL for PostgreSQL integration.', timeout: 25_000 }, async (t) => {
   const schema = `ledger_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: databaseUrl });
   await admin.connect();
@@ -214,18 +214,21 @@ test('tracked deck lifecycle, cron due state, concurrent runs and failed refresh
     await saveStrategy(first, 'Local strategy');
     const key = 'test-only-scheduler-key-at-least-32-characters';
     process.env.SYNC_CRON_KEY = key;
+    const vercelKey = 'test-only-vercel-key-at-least-32-characters';
+    process.env.CRON_SECRET = vercelKey;
     const endpoint = 'http://localhost/api/sync/scheduled';
     assert.equal((await scheduledEndpoint(new Request(endpoint, { method: 'POST' }))).status, 401);
-    const tick = async (): Promise<SyncResult> => {
-      const response = await scheduledEndpoint(new Request(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${key}` } }));
+    assert.equal((await scheduledEndpoint(new Request(endpoint, { method: 'POST', headers: { Authorization: 'Bearer invalid' } }))).status, 401);
+    const tick = async (secret = key): Promise<SyncResult> => {
+      const response = await scheduledEndpoint(new Request(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${secret}` } }));
       assert.equal(response.status, 200);
       return response.json();
     };
     await saveSchedule(false, 60);
-    assert.equal((await tick()).status, 'idle');
+    assert.equal((await tick(vercelKey)).status, 'idle');
     await saveSchedule(true, 60);
 
-    assert.equal((await tick()).refreshed, 1);
+    assert.equal((await tick(vercelKey)).refreshed, 1);
     const baseline = await getTracked(first);
     assert.ok(baseline?.lastSuccess);
     assert.equal(baseline.remoteSnapshot?.name, 'First snapshot');
@@ -330,6 +333,55 @@ test('tracked deck lifecycle, cron due state, concurrent runs and failed refresh
     assert.equal(visited.length, beforeBackoff);
     assert.equal(visited.filter(route => route === `/decks/${third}`).length, 1);
     assert.deepEqual((await getTracked(first))?.remoteSnapshot, baseline.remoteSnapshot);
+
+    // A complete public Favorites list, not the general author results, controls the refresh set.
+    fail = null;
+    await db().query('UPDATE dashboard_settings SET upstream_blocked_until = NULL, discovery_attempt_clock = now()');
+    process.env.MOXFIELD_DIRECT_PROFILE = 'Philthy_Mofo';
+    const owned = { name: 'Pinned deck', visibility: 'public', createdByUser: { userName: 'philthy_mofo' }, format: 'commander' };
+    const general = { ...owned, publicId: first };
+    const pinned = [
+      { ...owned, publicId: second },
+      { ...owned, publicId: third },
+      { ...owned, publicId: invalidImportCandidate, createdByUser: { userName: 'OtherPlayer' } },
+    ];
+    const page = { pageNumber: 1, pageSize: 12, totalPages: 1, totalResults: 1, data: [general] };
+    let favoritesPayload: unknown = { ...page, pinned };
+    let rosterReads = 0;
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (input: URL | string | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== 'api2.moxfield.com') return realFetch(input, init);
+      assert.equal(url.pathname, '/v2/decks/search-sfw');
+      assert.equal(url.searchParams.get('includePinned'), 'true');
+      assert.equal(url.searchParams.get('authorUserNames'), 'Philthy_Mofo');
+      rosterReads++;
+      return Response.json(favoritesPayload);
+    });
+    const beforeRoster = visited.length;
+    const scheduled = await tick(vercelKey);
+    assert.deepEqual(scheduled.favorites, { added: 1, removed: 1 });
+    assert.equal(scheduled.refreshed, 1);
+    assert.deepEqual(visited.slice(beforeRoster), [`/decks/${third}`]);
+    assert.equal((await getTracked(first))?.isFavorite, false);
+    assert.deepEqual((await getTracked(first))?.remoteSnapshot, baseline.remoteSnapshot);
+    assert.equal((await getTracked(second))?.paused, true);
+    assert.equal(await getTracked(invalidImportCandidate), null);
+    assert.equal((await tick()).status, 'idle');
+    assert.equal(rosterReads, 1);
+
+    favoritesPayload = page; // A listing with no pinned field is not an empty Favorites list.
+    assert.equal((await runSync('all')).status, 'favorites-unavailable');
+    assert.equal((await getTracked(third))?.isFavorite, true);
+    assert.deepEqual(visited.slice(beforeRoster), [`/decks/${third}`]);
+
+    favoritesPayload = { ...page, pinned: [] };
+    const emptyFavorites = await runSync('all');
+    assert.equal(emptyFavorites.status, 'done');
+    assert.deepEqual(emptyFavorites.favorites, { added: 0, removed: 2 });
+    assert.equal(emptyFavorites.refreshed, 0);
+    assert.equal((await listTracked()).some(deck => deck.isFavorite), false);
+    assert.ok((await getTracked(third))?.remoteSnapshot);
   } finally {
     held?.end();
     source.close();

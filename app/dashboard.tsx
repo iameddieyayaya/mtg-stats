@@ -242,7 +242,7 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
     <main className="shell dashboard">
       <section className="page-heading" aria-labelledby="page-title">
         <div><p className="eyebrow">Moxfield / Favorites</p><h1 id="page-title">Deck comparison</h1><p className="lede">Read your favorites side by side, from mana pips to the roles you tag.</p></div>
-        {discovery && <div className="heading-actions"><button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Add deck</button><button type="button" className="button-secondary" aria-haspopup="dialog" onClick={() => setView('roster')}>Manage favorites</button><Operation op="sync" className="button-secondary" disabled={!data.source.refresh || !activeCount}>Sync now</Operation></div>}
+        {discovery && <div className="heading-actions"><button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Add deck</button><button type="button" className="button-secondary" aria-haspopup="dialog" onClick={() => setView('roster')}>Manage favorites</button><Operation op="sync" className="button-secondary" disabled={!data.source.favorites && (!data.source.refresh || !activeCount)}>Sync now</Operation></div>}
       </section>
       {!view && <Feedback notice={notice} error={error} />}
       <div className="source-strip">

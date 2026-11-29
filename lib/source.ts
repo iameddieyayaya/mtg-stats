@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { directMoxfieldProfile, moxfieldDeckUrl, moxfieldListingUrl, moxfieldMatchesProfile, normalizeMoxfieldDeck, normalizeMoxfieldPage } from './moxfield';
+import { directMoxfieldProfile, moxfieldDeckUrl, moxfieldFavoritesUrl, moxfieldListingUrl, moxfieldMatchesProfile, normalizeMoxfieldDeck, normalizeMoxfieldFavorites, normalizeMoxfieldPage } from './moxfield';
 import { BOARDS, COLORS, PROFILE, type DeckSummary, type Snapshot, type SourceStatus } from './types';
 import { printingRowKey } from './snapshot';
 
@@ -69,9 +69,11 @@ function configuredUrl(kind: 'deck' | 'profile', profile = PROFILE): URL | null 
 
 export function sourceStatus(profile = PROFILE): SourceStatus {
   const direct = directMoxfieldProfile();
+  const favorites = direct !== null && moxfieldMatchesProfile(direct, PROFILE);
   return {
-    refresh: configuredUrl('deck') !== null || (direct !== null && moxfieldMatchesProfile(direct, PROFILE)),
+    refresh: configuredUrl('deck') !== null || favorites,
     discovery: configuredUrl('profile', profile) !== null || (direct !== null && moxfieldMatchesProfile(direct, profile)),
+    favorites,
   };
 }
 
@@ -181,6 +183,14 @@ export async function fetchDeck(id: string): Promise<Snapshot> {
   // A readable deck list is still current when the feed cannot supply all primary tags.
   if (snapshot.cards.some(card => (card.board === 'main' || card.board === 'commander' || card.board === 'decklist') && card.tags === null)) snapshot.tagScope = null;
   return snapshot;
+}
+
+export async function fetchFavorites(): Promise<DeckSummary[]> {
+  const approved = directMoxfieldProfile();
+  if (!approved || !moxfieldMatchesProfile(approved, PROFILE)) throw new SourceError('No approved Favorites source is configured.');
+  const raw = await request(moxfieldFavoritesUrl(approved), true);
+  try { return normalizeMoxfieldFavorites(raw, approved); }
+  catch (error) { throw new SourceError(error instanceof Error ? error.message : 'Moxfield Favorites could not be read.'); }
 }
 
 export async function fetchProfile(profile = PROFILE, beforeNextPage?: () => Promise<void>): Promise<DeckSummary[]> {

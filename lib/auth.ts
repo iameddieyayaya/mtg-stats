@@ -5,7 +5,7 @@ import type { NextRequest } from 'next/server';
 const SESSION = 'mtg_owner';
 const SESSION_SECONDS = 12 * 60 * 60;
 
-function configuredSecret(name: 'OWNER_KEY' | 'SYNC_CRON_KEY') {
+function configuredSecret(name: 'OWNER_KEY' | 'SYNC_CRON_KEY' | 'CRON_SECRET') {
   const value = process.env[name];
   return value && value.length >= 32 ? value : null;
 }
@@ -30,7 +30,7 @@ export function loginMode() {
 export async function login(password: string) {
   const signingKey = configuredSecret('OWNER_KEY');
   const mode = loginMode();
-  const expected = mode === 'demo' ? process.env.DEMO_OWNER_PASSWORD : signingKey;
+  const expected = mode === 'demo' ? process.env.DEMO_OWNER_PASSWORD : (process.env.OWNER_PASSWORD || signingKey);
   if (!signingKey || !expected || !equal(password, expected)) return false;
   const expires = String(Math.floor(Date.now() / 1000) + SESSION_SECONDS);
   (await cookies()).set(SESSION, `${expires}.${signature(expires, signingKey, mode)}`, {
@@ -53,6 +53,10 @@ export async function sessionRole(request?: NextRequest) {
 }
 
 export function isScheduler(authorization: string | null) {
-  const key = configuredSecret('SYNC_CRON_KEY');
-  return Boolean(key && authorization?.startsWith('Bearer ') && equal(authorization.slice(7), key));
+  if (!authorization?.startsWith('Bearer ')) return false;
+  const token = authorization.slice(7);
+  const vercelKey = configuredSecret('CRON_SECRET');
+  if (vercelKey && equal(token, vercelKey)) return true;
+  const hostKey = configuredSecret('SYNC_CRON_KEY');
+  return hostKey !== null && equal(token, hostKey);
 }

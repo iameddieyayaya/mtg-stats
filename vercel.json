@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "moxfield-sync": {
+      "schedule": "0 9 * * 1",
+      "path": "/api/sync/scheduled",
+      "requestMethod": "POST"
+    }
+  }
+}

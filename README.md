@@ -13,6 +13,8 @@ Connect the GitHub repository to a Node.js 22+ web host that serves **HTTPS**. C
 
 Share the HTTPS URL and the demo password. Demo visitors can compare saved Favorites, open deck breakdowns, and export CSV, but cannot edit or sync. Never share `OWNER_KEY`: it signs sessions and is not accepted at sign-in while `DEMO_OWNER_PASSWORD` is set.
 
+To switch an existing Vercel deployment to owner access, remove `DEMO_OWNER_PASSWORD` only from the target environment, set `OWNER_PASSWORD` as a sensitive variable there, and redeploy. `OWNER_KEY` still signs sessions and is not accepted at sign-in when `OWNER_PASSWORD` is set. CLI deployments exclude local `.env*` files; configure production credentials in Vercel.
+
 ## Run it
 
 Requires Node.js 22+ and PostgreSQL 14+.
@@ -27,7 +29,7 @@ npm run migrate
 npm run dev
 ```
 
-Open `http://127.0.0.1:3000` and sign in with `OWNER_KEY`. In production run `npm run build` then `npm start` behind HTTPS (the owner cookie is Secure in production). Keep `.env` private. Back up PostgreSQL and pause the scheduler before upgrades. Run `npm run migrate` before starting the new app and sync worker. Migrations are transactional and applied once. Migration `003_favorite_decks.sql` adds `is_favorite` defaulting to `false`; it does not rewrite or delete snapshots. To roll back the application, stop the new app and worker and leave the column intact. An older worker ignores favorite membership, so leave it stopped if the restriction must remain in force.
+Open `http://127.0.0.1:3000` and sign in with `OWNER_PASSWORD`, or with `OWNER_KEY` if no password is configured. In production run `npm run build` then `npm start` behind HTTPS (the owner cookie is Secure in production). Keep `.env` private. Back up PostgreSQL and pause the scheduler before upgrades. Run `npm run migrate` before starting the new app and sync worker. Migrations are transactional and applied once. Migration `003_favorite_decks.sql` adds `is_favorite` defaulting to `false`; it does not rewrite or delete snapshots. To roll back the application, stop the new app and worker and leave the column intact. An older worker ignores favorite membership, so leave it stopped if the restriction must remain in force.
 
 For a local read-only demo, set `DEMO_OWNER_PASSWORD` in `.env` and restart `npm run dev`. Unset it and restart to return to owner sign-in. `OWNER_KEY` must stay configured in either mode, and switching modes invalidates existing sessions from the other mode.
 
@@ -44,6 +46,8 @@ Data is stored in the `postgres_data` named volume. `docker compose stop postgre
 
 ### Schedule and refresh
 
+On Vercel, set a distinct `CRON_SECRET` in Production (`openssl rand -hex 32`) and deploy. The `moxfield-sync` schedule in `vercel.json` calls the authenticated sync endpoint once a week, on Mondays at 09:00 UTC plus Vercel scheduling jitter. Enable scheduled sync under **Manage favorites → Settings**. Keep the default 24-hour eligibility interval: it skips recently refreshed decks without making the weekly schedule miss a run if Vercel starts it slightly earlier than the previous week. Turn off the setting to pause automatic refreshes, or click **Sync now** on the dashboard for an immediate manual refresh. Do not configure the secret in environments that should not run this job.
+
 Install [`deploy/deck-ledger.crontab`](deploy/deck-ledger.crontab) on the app host and adapt the paths for your service account and Node installation. It invokes `npm run sync:scheduled` every minute with a separate server-side bearer key; the database decides when decks and profile discovery are due. Set `SYNC_ORIGIN` if the web app is not at `http://127.0.0.1:3000`. The web process and scheduler both need the same `SYNC_CRON_KEY`. Use a long-running Node deployment that can complete sequential upstream requests.
 
 Alternatively, schedule `npm run sync:worker` from the project directory. It runs one tick directly against PostgreSQL, reads `.env`, and works without the web server or an open browser. On macOS use a per-user LaunchAgent; keep Docker/PostgreSQL running. To stop the local `local.deck-ledger.hamlet.sync` job, run `launchctl bootout "gui/$(id -u)/local.deck-ledger.hamlet.sync"`.
@@ -54,7 +58,7 @@ The default interval is **1,440 minutes**. Change it or disable scheduled work u
 
 **Live refresh and profile discovery require authorization.** Moxfield's [Terms of Service](https://moxfield.com/help/terms) prohibit systematic collection without written permission. For direct access, set `MOXFIELD_DIRECT_PROFILE` to the account covered by that permission. The app uses the same first-party JSON read routes as Moxfield’s public site; it does not sign in, use browser cookies, bypass access errors, or make upstream writes. These first-party routes are not a published, versioned integration contract.
 
-Direct discovery uses the public author search, checks ownership, and does not auto-track the results. Direct deck refresh for this workspace requires authorization for `Philthy_Mofo` and verifies the returned deck's owner. It reads the public `authorTags` map as deck-specific tags; private and owner-global tags are not available on this route.
+Direct discovery uses the public author search, checks ownership, and does not auto-track the results. Direct deck refresh for this workspace requires authorization for `Philthy_Mofo` and verifies the returned deck's owner. It reads the public `authorTags` map as deck-specific tags; private and owner-global tags are not available on this route. Apply `005_favorites_sync.sql` with `npm run migrate` before deploying code that syncs Favorites. It adds a nullable schedule clock only and can stay in place if the code is rolled back.
 
 If Moxfield supplies a different endpoint, authentication scheme, or normalized owner feed, configure the applicable endpoint variables instead. A configured normalized URL takes precedence for that operation. A regular Moxfield profile or deck link is not a feed URL.
 
@@ -73,7 +77,7 @@ If Moxfield supplies a different endpoint, authentication scheme, or normalized 
 2. In Deck Ledger, open **Add deck → Import Favorites links**. Paste one full Moxfield deck URL per line. The list validates every nonblank line before saving, deduplicates deck IDs, and can be re-imported without changing snapshots or pause settings. One invalid line rejects the whole list.
 3. Use **Add deck** for a single URL, or **Manage favorites → Tracked roster** to favorite or unfavorite an existing record. Adding the same single URL twice leaves membership unchanged. Existing tracked decks start as nonfavorites after migration.
 
-Discovery is an authored-deck picker, **not** a Favorites feed. If permitted, use **Discover** on the `Philthy_Mofo` listing and select only an individual authored deck you confirmed in Favorites. No supported Favorites feed was verified. Pasted links and roster changes rely on the dashboard owner to confirm both ownership and Favorites membership; direct refresh separately checks deck ownership.
+With authorized direct access for `Philthy_Mofo`, **Sync now** and scheduled sync reconcile the roster against the public profile’s explicit Favorites (`pinned`), before refreshing deck data. Only owned, public, non-package decks count. Unpinned decks are excluded from comparison and bulk refresh, but their saved snapshots and pause settings remain in the tracked roster. An unavailable or invalid Favorites response leaves membership unchanged. With deck-only feeds or no direct access, use the manual roster workflows above; discovery is an authored-deck picker, not a Favorites feed.
 
 The profile URL returns an array of `{ "id": "<22-character deck ID>", "name": "Deck name" }`; the feed handles pagination and visibility filtering. The deck URL returns one normalized snapshot. Example (**fixture**, not a real Moxfield response):
 

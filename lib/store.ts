@@ -97,6 +97,26 @@ export async function importFavorites(value: string) {
   return { requested: ids.length, changed: result.rowCount ?? 0 };
 }
 
+export async function reconcileFavorites(client: pg.PoolClient, decks: DeckSummary[]) {
+  const { rows: [counts] } = await client.query<{ added: number; removed: number }>(`WITH
+    incoming AS MATERIALIZED (SELECT id, name FROM jsonb_to_recordset($1::jsonb) AS deck(id text, name text)),
+    favorited AS (
+      INSERT INTO tracked_decks (id, display_name, is_favorite)
+      SELECT id, name, true FROM incoming
+      ON CONFLICT (id) DO UPDATE SET is_favorite = true WHERE NOT tracked_decks.is_favorite
+      RETURNING id
+    ), unfavorited AS (
+      UPDATE tracked_decks t SET is_favorite = false
+      WHERE is_favorite AND NOT EXISTS (SELECT FROM incoming i WHERE i.id = t.id)
+      RETURNING id
+    ), checked AS (
+      UPDATE dashboard_settings SET favorites_attempt_clock = now()
+    )
+    SELECT (SELECT count(*)::int FROM favorited) AS added, (SELECT count(*)::int FROM unfavorited) AS removed`,
+  [JSON.stringify(decks)]);
+  return counts;
+}
+
 export async function favoriteDiscoveredDeck(id: string) {
   const result = await db().query(`WITH current_profile AS MATERIALIZED (
     SELECT discovered_decks FROM dashboard_settings WHERE lower(profile) = lower($2) FOR SHARE
@@ -161,8 +181,10 @@ export async function getSettings(profileEnabled = true, refreshEnabled = source
         UNION ALL
         SELECT coalesce(discovery_attempt_clock + interval_minutes * interval '1 minute', now())
           WHERE $1 AND ($3 OR ($4 AND lower(profile) = lower($5)) OR lower(profile) = lower($6))
+        UNION ALL
+        SELECT coalesce(favorites_attempt_clock + interval_minutes * interval '1 minute', now()) WHERE $7
       ) targets
-    ) schedule`, [profileEnabled, refreshEnabled, discovery.anyProfile, discovery.defaultProfile, PROFILE, discovery.direct]);
+    ) schedule`, [profileEnabled, refreshEnabled, discovery.anyProfile, discovery.defaultProfile, PROFILE, discovery.direct, sourceStatus().favorites]);
   return {
     settings: { profile: row.profile, intervalMinutes: row.interval_minutes, scheduled: row.scheduled, mappings: row.mappings ?? DEFAULT_MAPPINGS, scoringRules: { ...DEFAULT_SCORING_RULES, ...row.scoring_rules }, lastRun: row.last_run?.toISOString() ?? null, lastSuccess: row.last_success?.toISOString() ?? null, nextRun: row.next_run?.toISOString() ?? null },
     discovery: { decks: row.discovered_decks, checkedAt: row.discovery_checked_at?.toISOString() ?? null, error: row.discovery_error },

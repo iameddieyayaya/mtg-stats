@@ -23,7 +23,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Fla
         {!configured ? <p className={styles.callout}>Sign-in is not configured on the server.</p> : (
           <form action={mutate} className={styles.form}>
             <input type="hidden" name="op" value="login" />
-            <label>{demo ? 'Demo password' : 'Owner key'}<input type="password" autoComplete="current-password" name="key" required maxLength={512} /></label>
+            <label>{demo ? 'Demo password' : 'Owner password'}<input type="password" autoComplete="current-password" name="key" required maxLength={512} /></label>
             <button className={styles.primary}>Sign in</button>
           </form>
         )}

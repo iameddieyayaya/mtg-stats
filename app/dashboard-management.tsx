@@ -112,6 +112,7 @@ function Roster({ data }: { data: ManagementData }) {
   return <section className="drawer-section" aria-labelledby="roster-title">
     <h3 id="roster-title">Tracked roster · {data.decks.length}</h3>
     <p>Favorite only owned decks from {PROFILE}’s Moxfield Favorites. Unfavoriting keeps saved snapshots; removing deletes them. Open a deck’s detail page to import an export.</p>
+    {data.source.favorites && <p>Sync now and scheduled sync match the public Favorites on Moxfield. If a deck is removed there, it leaves the comparison but keeps its saved snapshot here.</p>}
     <label htmlFor="roster-search">Search tracked decks</label><input id="roster-search" type="search" value={search} onChange={event => setSearch(event.target.value)} />
     {matches.length ? <ul className="deck-roster">{matches.map(deck => <li key={deck.id}>
       <div className="roster-title"><Link prefetch={false} href={`/decks/${deck.id}`}>{deck.name}</Link><span className="badge">{deck.isFavorite ? 'Favorite' : 'Not a favorite'}{deck.paused ? ' · Paused' : ''}</span></div>
