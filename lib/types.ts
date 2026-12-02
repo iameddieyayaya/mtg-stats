@@ -20,7 +20,7 @@ export const COUNT_ROLES = ['Plan', 'Flavor'] as const;
 export const OTHER_TAG_COLUMNS = ['Vegetables', 'Win Conditions'] as const;
 export const TAG_COLUMNS = [...SCORED_ROLES, OTHER_TAG_COLUMNS[0], ...COUNT_ROLES, OTHER_TAG_COLUMNS[1]] as const;
 export const SCORE_LABELS: Record<ScoredRole, string> = {
-  'Card Draw': 'Draw pts', Ramp: 'Ramp pts', Removal: 'Removal pts', Protection: 'Protection pts', 'Win Cons': 'Win Cons',
+  'Card Draw': 'Draw', Ramp: 'Ramp', Removal: 'Removal', Protection: 'Protection', 'Win Cons': 'Win Cons',
 };
 export const isScoredRole = (role: unknown): role is ScoredRole => SCORED_ROLES.some(candidate => candidate === role);
 export const normalizeTag = (tag: string) => tag.trim().normalize('NFC').toLowerCase();

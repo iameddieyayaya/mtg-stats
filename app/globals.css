@@ -140,12 +140,13 @@ code, pre { font-family: var(--mono); }
 .comparison-table, .selected-table { border-collapse: separate; border-spacing: 0; font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .comparison-table { width: 100%; }
 .comparison-table th, .comparison-table td { height: 36px; padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; }
-.comparison-table th.numeric, .comparison-table td.numeric { text-align: right; }
+.comparison-table th.numeric, .comparison-table td.numeric { padding-inline: 6px; text-align: right; }
 .comparison-table .group-start { border-inline-start: 1px solid #4a4059; }
 .comparison-table thead th { position: sticky; z-index: 4; background: #272531; }
 .comparison-table .group-row th { top: 0; height: var(--group-height); border-bottom: 1px solid #514466; background: #2c2438; color: #dfc6ff; font: 650 14px/1.25 var(--sans); }
 .comparison-table .column-row th { top: var(--group-height); }
 .comparison-table thead th button { justify-content: space-between; gap: 5px; width: 100%; min-height: 26px; padding: 1px 2px; border: 0; background: transparent; color: var(--ink); font: 650 14px/1.2 var(--sans); text-align: left; white-space: normal; }
+.comparison-table th.numeric button { justify-content: flex-end; text-align: right; font-size: 12px; }
 .comparison-table thead th button:hover, .comparison-table th[aria-sort] button { background: #392d4b; color: var(--focus); }
 .sort-mark { flex: none; color: var(--muted); font-size: 10px; }
 .comparison-table tbody tr { --cell: var(--paper); }
@@ -252,7 +253,7 @@ code, pre { font-family: var(--mono); }
   .filter-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filter-bar .search-filter { grid-column: 1 / -1; max-width: none; }
   .filter-bar label { min-width: 0; }
-  .table-scroll { --name-width: 156px; max-height: max(245px, 49dvh); }
+  .table-scroll { --name-width: clamp(112px, 36vw, 156px); max-height: max(245px, 49dvh); }
   .heading-actions > button, .heading-actions form button { padding-inline: 8px; }
   .management-drawer { width: 100%; border: 0; }
   input:not([type='checkbox']), textarea, select { font-size: 16px; }

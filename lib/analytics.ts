@@ -12,7 +12,7 @@ export type AnalyticsRow = { id: string; values: Record<string, Value>; colorIde
 export const CURVE_BINS = ['0', '1', '2', '3', '4', '5', '6', '7+'] as const;
 export type MetricStats = { known: number; min: number | null; max: number | null; median: number | null };
 
-const comparisonTypes = { Creature: 'Creatures', Instant: 'Instants', Sorcery: 'Sorceries', Artifact: 'Artifacts', Enchantment: 'Enchantments', Land: 'Lands' } as const;
+const comparisonTypes = { Creature: 'Creatures', Sorcery: 'Sorceries', Instant: 'Instants', Artifact: 'Artifacts', Enchantment: 'Enchantments', Land: 'Lands' } as const;
 
 export const COLUMNS: Column[] = [
   { id: 'name', label: 'Deck', group: 'Deck Info' },
@@ -28,7 +28,7 @@ export const COLUMNS: Column[] = [
   ...['Rank', 'Total', 'Uniqueness'].map(label => ({ id: label.toLowerCase(), label, group: 'Deck Info' as const, numeric: true, optional: true })),
   ...TAG_COLUMNS.map(id => ({ id, label: isScoredRole(id) ? SCORE_LABELS[id] : id, group: 'Moxfield Tags' as const, numeric: true, aggregate: 'median' as const, optional: !isScoredRole(id) && !COUNT_ROLES.some(role => role === id) })),
   ...DEVOTION_COLORS.map(color => ({ id: `devotion${color}`, label: `${color} Devotion`, group: 'Devotion' as const, numeric: true, aggregate: 'median' as const, optional: true })),
-  ...Object.entries(comparisonTypes).map(([type, label]) => ({ id: `type${type}`, label, group: 'Card Types' as const, numeric: true, aggregate: 'median' as const, optional: true })),
+  ...Object.entries(comparisonTypes).map(([type, label]) => ({ id: `type${type}`, label, group: 'Card Types' as const, numeric: true, aggregate: 'median' as const })),
 ];
 export const DEFAULT_COLUMNS = COLUMNS.filter(column => !column.optional);
 
@@ -341,7 +341,7 @@ export function comparisonBenchmark(rows: AnalyticsRow[]) {
 }
 
 // Both adapters receive projected Favorites, never the saved card inventory.
-type ComparisonRequest = { filters?: RowFilters; columnIds?: readonly string[]; extraColumns?: readonly string[] };
+type ComparisonRequest = { filters?: RowFilters; columnIds?: readonly string[] };
 
 function comparisonRequest(query: URLSearchParams): ComparisonRequest {
   const filters: RowFilters = {};
@@ -353,12 +353,10 @@ function comparisonRequest(query: URLSearchParams): ComparisonRequest {
 }
 
 export function comparisonModel(favorites: AnalyticsRow[], request: ComparisonRequest | URLSearchParams = {}) {
-  const { filters, columnIds, extraColumns } = request instanceof URLSearchParams ? comparisonRequest(request) : request;
+  const { filters, columnIds } = request instanceof URLSearchParams ? comparisonRequest(request) : request;
   const rows = filters ? filterRows(favorites, filters) : favorites;
   const exact = columnIds?.length ? new Set(columnIds) : null;
-  const extra = !exact && extraColumns?.length ? new Set(extraColumns) : null;
-  const columns = exact ? COLUMNS.filter(({ id }) => id === 'name' || exact.has(id))
-    : extra ? COLUMNS.filter(({ id, optional }) => !optional || extra.has(id)) : DEFAULT_COLUMNS;
+  const columns = exact ? COLUMNS.filter(({ id }) => id === 'name' || exact.has(id)) : DEFAULT_COLUMNS;
   const priceCoverage = { pricedCopies: 0, totalCopies: 0 as number | null, partial: false, pricedDecks: 0, totalDecks: rows.length };
   const manaCoverage = { mvWithLands: 0, mvWithoutLands: 0 };
   for (const row of rows) {

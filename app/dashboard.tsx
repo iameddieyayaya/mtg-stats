@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { memo, useMemo, useState } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { COLUMNS, CURVE_BINS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type MetricStats } from '../lib/analytics';
+import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type MetricStats } from '../lib/analytics';
 import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
@@ -13,11 +13,15 @@ const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   id: column.id,
   accessorFn: row => row.values[column.id] ?? undefined,
   sortUndefined: 'last',
+  sortingFn: column.numeric ? 'basic' : 'auto',
   sortDescFirst: false,
 }));
 const groups = [...new Set(COLUMNS.map(column => column.group))];
 const groupTitles: Record<Column['group'], string> = { 'Deck Info': 'Deck metrics', 'Moxfield Tags': 'Roles & tags', Devotion: 'Devotion', 'Card Types': 'Card Types' };
-const optionalGroups = groups.map(group => ({ group, columns: COLUMNS.filter(column => column.group === group && column.optional) }));
+const pickerGroups = groups.map(group => ({
+  group, columns: COLUMNS.filter(column => column.group === group && (column.optional || group === 'Card Types')),
+}));
+const defaultColumnIds = DEFAULT_COLUMNS.map(({ id }) => id);
 
 function optionLabel({ id, label }: Column) {
   const color = DEVOTION_COLORS.find(color => id === `devotion${color}`);
@@ -166,6 +170,7 @@ function MedianLegend({ columns, metrics, sample }: { columns: Column[]; metrics
       <p>Compared with matching decks, not deck quality.</p>
     </div>
     <p><strong>0</strong> means a verified zero; <strong>—</strong> means unavailable.</p>
+    <p>Draw, Ramp, Removal, Protection, and Win Cons total weighted points across card copies, including fractional points. Card Types show primary-deck copies; a multitype card counts in each applicable column.</p>
     <details className="range-legend"><summary>Metric ranges &amp; coverage</summary><ul>{columns.map(({ id, label, group }) => {
       const { min, max, median, known } = metrics[id];
       const unit = group === 'Devotion' ? 'pips' : isScoredRole(id) ? 'points' : 'copies';
@@ -209,8 +214,8 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
   const [filters, setFilters] = useState({ search: '', color: '', status: '' });
   const [sorting, setSorting] = useState<SortingState>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [extraColumns, setExtraColumns] = useState<string[]>([]);
-  const model = useMemo(() => comparisonModel(data.rows, { filters, extraColumns }), [data.rows, filters, extraColumns]);
+  const [columnIds, setColumnIds] = useState(defaultColumnIds);
+  const model = useMemo(() => comparisonModel(data.rows, { filters, columnIds }), [data.rows, filters, columnIds]);
   const { rows, columns, summary, benchmark, priceCoverage, manaCoverage } = model;
   const csvHref = useMemo(() => model.exportHref(), [model]);
   const metrics = columns.slice(1);
@@ -268,12 +273,12 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
             {selected.length > 0 && <a href="#selected-comparison" className="button button-secondary button-small">Compare {selected.length}/4 ↓</a>}
             <a className="button button-secondary button-small" href={csvHref}>Export CSV <span aria-hidden="true">↓</span></a>
             <details className="column-picker"><summary className="button button-secondary button-small">More columns</summary>
-              <div className="column-options">{optionalGroups.map(({ group, columns }) => <fieldset key={group}>
+              <div className="column-options">{pickerGroups.map(({ group, columns }) => <fieldset key={group}>
                 <legend>{groupTitles[group]}</legend>
-                {columns.map(column => <label className="checkbox-label" key={column.id}><input type="checkbox" checked={extraColumns.includes(column.id)} onChange={event => {
+                {columns.map(column => <label className="checkbox-label" key={column.id}><input type="checkbox" checked={columnIds.includes(column.id)} onChange={event => {
                   const { checked } = event.target;
                   if (!checked) setSorting(current => current.filter(sort => sort.id !== column.id));
-                  setExtraColumns(current => checked ? [...current, column.id] : current.filter(value => value !== column.id));
+                  setColumnIds(current => checked ? [...current, column.id] : current.filter(id => id !== column.id));
                 }} />{optionLabel(column)}</label>)}
               </fieldset>)}</div>
             </details>
@@ -291,7 +296,7 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
                 const direction = header?.getIsSorted();
                 const label = shortLabels[column.id] ?? column.label;
                 const title = isScoredRole(column.id)
-                  ? `${column.label} per copy: ${data.settings.scoringRules[column.id].map(({ tag, weight }) => `${tag} = ${weight}`).join(' · ') || 'no rules'}`
+                  ? `${column.label} · weighted points per copy: ${data.settings.scoringRules[column.id].map(({ tag, weight }) => `${tag} = ${weight}`).join(' · ') || 'no rules'}`
                   : column.label;
                 return <th key={column.id} scope="col" className={`${column.id === 'name' ? 'sticky-name' : ''} ${column.numeric ? 'numeric' : ''} ${index === 1 || index > 0 && column.group !== columns[index - 1].group ? 'group-start' : ''}`} aria-sort={direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : undefined}><button type="button" title={title} aria-label={`Sort by ${column.label}`} onClick={header?.getToggleSortingHandler()}>{label}<span className="sort-mark" aria-hidden="true">{direction === 'asc' ? '↑' : direction === 'desc' ? '↓' : '↕'}</span></button></th>;
               })}</tr>
