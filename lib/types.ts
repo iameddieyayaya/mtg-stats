@@ -43,6 +43,7 @@ export const DEFAULT_MAPPINGS: Mappings = {
 export type TagScope = 'deck' | 'global' | 'mixed' | 'unknown';
 
 export type Printing = { set: string; collector: string; finish: 'nonfoil' | 'foil' | 'etched' | null };
+export const MOXFIELD_PRICE_VENDOR = 'Moxfield (Card Kingdom)';
 export type Card = {
   board: Board;
   name: string;
@@ -53,8 +54,8 @@ export type Card = {
   manaCost?: string | null;
   manaValue?: number | null;
   typeLine?: string | null;
-  // Scryfall USD quote for this exact printing and selected finish.
-  priceUsd?: { cents: number; asOf: string };
+  // USD quote for this exact printing and finish. Legacy quotes without a vendor are from Scryfall.
+  priceUsd?: { cents: number; asOf: string; vendor?: typeof MOXFIELD_PRICE_VENDOR };
 };
 export type Snapshot = {
   name: string;

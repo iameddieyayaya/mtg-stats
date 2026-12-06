@@ -35,7 +35,10 @@ export async function mutate(form: FormData): Promise<void> {
   const op = field(form, 'op');
   if (op === 'login') {
     const key = field(form, 'key');
-    if (key.length > 512 || !await login(key)) feedback('/', 'error', loginMode() === 'demo' ? 'Invalid demo password.' : 'Invalid owner password.');
+    if (key.length > 512 || !await login(key)) {
+      if (loginMode() === 'demo') feedback('/', 'error', 'Invalid demo password.');
+      redirect(`/?${new URLSearchParams({ signIn: '1', error: 'Invalid owner password.' })}`);
+    }
     redirect('/');
   }
   if (op === 'logout') {

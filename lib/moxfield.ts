@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { canonicalCardMetadata } from './card-metadata';
-import { COLORS, type Card, type DeckSummary, type Printing, type Snapshot } from './types';
+import { COLORS, MOXFIELD_PRICE_VENDOR, type Card, type DeckSummary, type Printing, type Snapshot } from './types';
 
 const host = 'https://api2.moxfield.com';
 export const LIST_PAGE_SIZE = 100;
@@ -42,6 +42,18 @@ const favoritesSchema = pageSchema.extend({
   pinned: z.array(listingDeck).max(100),
 });
 const finishes: Record<string, Printing['finish']> = { nonFoil: 'nonfoil', foil: 'foil', etched: 'etched' };
+const cardKingdomPrices = z.object({ ck: z.unknown().optional(), ck_foil: z.unknown().optional() });
+
+function moxfieldPriceUsd(card: Record<string, unknown>, finish: Printing['finish'], asOf: string): Card['priceUsd'] {
+  if (finish !== 'nonfoil' && finish !== 'foil') return undefined;
+  if (card.digital === true || (Array.isArray(card.games) && !card.games.includes('paper'))) return undefined;
+  const { data } = cardKingdomPrices.safeParse(card.prices);
+  const value = finish === 'foil' ? data?.ck_foil : data?.ck;
+  if (typeof value !== 'number' || value < 0) return undefined;
+  const cents = Math.round(value * 100);
+  if (!Number.isSafeInteger(cents) || cents / 100 !== value) return undefined;
+  return { cents, asOf, vendor: MOXFIELD_PRICE_VENDOR };
+}
 
 export function directMoxfieldProfile() {
   const profile = process.env.MOXFIELD_DIRECT_PROFILE?.trim();
@@ -116,6 +128,7 @@ export function normalizeMoxfieldDeck(raw: unknown, id: string, profile: string)
   const tagMap = tagMapSchema.safeParse(deck.authorTags);
   const cards: Card[] = [];
   const completeBoards: Snapshot['completeBoards'] = [];
+  const priceAsOf = new Date().toISOString();
   for (const key of Object.keys(primaryBoards) as (keyof typeof primaryBoards)[]) {
     const source = deck.boards[key];
     if (!source) continue;
@@ -126,11 +139,14 @@ export function normalizeMoxfieldDeck(raw: unknown, id: string, profile: string)
       copies += entry.quantity;
       const { name, set, cn } = entry.card;
       const labels = tagMap.success && Object.hasOwn(tagMap.data, name) ? tagMap.data[name] : [];
+      const printing = set && cn ? { set, collector: cn, finish: entry.finish ? finishes[entry.finish] ?? null : null } : null;
+      const priceUsd = printing && (board === 'main' || board === 'commander') ? moxfieldPriceUsd(entry.card, printing.finish, priceAsOf) : undefined;
       cards.push({
         board, name, quantity: entry.quantity,
-        printing: set && cn ? { set, collector: cn, finish: entry.finish ? finishes[entry.finish] ?? null : null } : null,
+        printing,
         tags: tagMap.success ? [...new Set(labels)] : null,
         ...canonicalCardMetadata(entry.card, name),
+        ...(priceUsd === undefined ? {} : { priceUsd }),
       });
     }
     if (copies !== source.count) throw new Error('Moxfield returned an incomplete deck board.');

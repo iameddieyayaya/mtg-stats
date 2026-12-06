@@ -96,7 +96,7 @@ function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'
 const cardTypeIds = ['typeCreature', 'typeSorcery', 'typeInstant', 'typeArtifact', 'typeEnchantment', 'typeLand'];
 
 test('verified metric columns replace the ambiguous sheet breakdown and spotlight tags', () => {
-  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor', ...cardTypeIds]);
+  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', ...cardTypeIds, 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor']);
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Devotion').map(column => column.id), DEVOTION_COLORS.map(color => `devotion${color}`));
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(({ id, label }) => [id, label]), [
     ['typeCreature', 'Creatures'], ['typeSorcery', 'Sorceries'], ['typeInstant', 'Instants'],
@@ -394,7 +394,14 @@ test('prices exact primary printing copies, keeps partial totals explicit, and r
     [650, 3, 6, true, 'Scryfall', at]);
   assert.deepEqual(result.contributors.map(entry => [entry.card.name, entry.unitCents, entry.card.quantity, entry.totalCents]),
     [['Commander', 400, 1, 400], ['Two copies', 125, 2, 250]]);
+  assert.deepEqual(result.unpriced.map(card => card.name), ['Unknown price']);
   assert.equal(analyticsRow(tracked(null, snapshot), scoringSettings).values.price, 650);
+  const mixed = priceDetails({ ...snapshot, cards: snapshot.cards.map(card => card.name === 'Commander'
+    ? { ...card, priceUsd: { cents: 500, asOf: at, vendor: 'Moxfield (Card Kingdom)' } }
+    : card) });
+  assert.equal(mixed.cents, 750);
+  assert.equal(mixed.source, 'Mixed sources');
+  assert.deepEqual(mixed.contributors.map(entry => entry.source), ['Moxfield (Card Kingdom)', 'Scryfall']);
   assert.equal(priceDetails({ ...snapshot, completeBoards: ['main'] }).cents, null);
   assert.equal(priceDetails(metricSnapshot([quoted('No quote', 1, null)])).cents, null);
   const verified = priceDetails({ ...snapshot, price: { amount: 32.5, currency: 'USD', vendor: 'Verified vendor', asOf: at, basis: 'primary-selected-printings' } });
@@ -481,13 +488,13 @@ test('CSV defaults and explicit columns preserve formatting and partial price co
     '',
   ].join('\r\n'));
   const [defaultHeader] = comparisonCsv(comparisonModel(rows)).split('\r\n');
-  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Draw","Ramp","Removal","Protection","Win Cons","Plan","Flavor","Creatures","Sorceries","Instants","Artifacts","Enchantments","Lands"');
+  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Creatures","Sorceries","Instants","Artifacts","Enchantments","Lands","Draw","Ramp","Removal","Protection","Win Cons","Plan","Flavor"');
   assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithLands', 'typeLand', 'syncStatus', 'devotionR'] })), [
-    '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","R Devotion","Lands"',
-    '"In one","Synced","$3.75","1.00","3","0"',
-    '"In two","Synced","$1.00","2.13","1","0"',
-    '"In unknown","Synced","Unavailable","Unavailable","Unavailable","0"',
-    '"Median counts and scores / mean MV / price total (not collection value)","Unavailable","$4.75 (partial; 4/5 copies priced)","1.56","2","0"',
+    '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","Lands","R Devotion"',
+    '"In one","Synced","$3.75","1.00","0","3"',
+    '"In two","Synced","$1.00","2.13","0","1"',
+    '"In unknown","Synced","Unavailable","Unavailable","0","Unavailable"',
+    '"Median counts and scores / mean MV / price total (not collection value)","Unavailable","$4.75 (partial; 4/5 copies priced)","1.56","0","2"',
     '',
   ].join('\r\n'));
 });
@@ -526,15 +533,20 @@ test('dashboard export link preserves filtered deck IDs, columns, totals and cov
     filters: comparisonFilters, columnIds: [...DEFAULT_COLUMNS.map(column => column.id), 'mvWithLands', 'syncStatus', 'devotionR'],
   });
   const url = new URL(view.exportHref(), 'http://localhost');
-  assert.equal((await exportEndpoint(new NextRequest(url))).status, 401);
-  const expires = String(Math.floor(Date.now() / 1000) + 3600);
-  const mac = createHmac('sha256', key).update(`deck-ledger-owner-v1:${expires}`).digest('hex');
-  const response = await exportEndpoint(new NextRequest(url, { headers: { Cookie: `mtg_owner=${expires}.${mac}` } }));
+  const response = await exportEndpoint(new NextRequest(url));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="deck-ledger-comparison.csv"');
+  const csv = await response.text();
+  process.env.DEMO_OWNER_PASSWORD = 'test-only-demo-password';
+  assert.equal((await exportEndpoint(new NextRequest(url))).status, 401);
+  const expires = String(Math.floor(Date.now() / 1000) + 3600);
+  const mac = createHmac('sha256', key).update(`deck-ledger-demo-v1:${expires}`).digest('hex');
+  const demo = await exportEndpoint(new NextRequest(url, { headers: { Cookie: `mtg_owner=${expires}.${mac}` } }));
+  assert.equal(demo.status, 200);
+  assert.equal(await demo.text(), csv);
 
   // Fixtures use single-line cells. The CSV publishes names, so map them back to fixture IDs.
-  const [header, ...body] = (await response.text()).trimEnd().split('\r\n')
+  const [header, ...body] = csv.trimEnd().split('\r\n')
     .map(line => Array.from(line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g), match => match[1].replaceAll('""', '"')));
   const footer = body.pop()!;
   assert.deepEqual(header, view.columns.map(column => column.label));

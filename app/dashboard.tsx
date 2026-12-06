@@ -7,7 +7,7 @@ import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, SYNC_STATUSES, colorLeaders, comp
 import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
-type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; discovery: ManagementData['discovery'] | null }; notice?: string; error?: string };
+type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
 type Column = typeof COLUMNS[number];
 const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   id: column.id,
@@ -30,7 +30,9 @@ function optionLabel({ id, label }: Column) {
 
 const shortLabels: Record<string, string> = {
   identity: 'Identity', source: 'Source', syncStatus: 'Status', deckCopies: 'Copies',
-  price: 'Price', mvWithLands: 'MV incl. lands', mvWithoutLands: 'MV excl. lands',
+  price: 'Price', mvWithLands: 'MV incl. lands', mvWithoutLands: 'MV',
+  typeCreature: 'Creat.', typeSorcery: 'Sorc.', typeInstant: 'Inst.', typeArtifact: 'Artif.', typeEnchantment: 'Ench.',
+  Protection: 'Protect.',
   devotionW: 'W', devotionU: 'U', devotionB: 'B', devotionR: 'R', devotionG: 'G', devotionC: 'C',
 };
 const core = getCoreRowModel<AnalyticsRow>();
@@ -64,15 +66,10 @@ function DeckMetric({ row, column }: { row: AnalyticsRow; column: Column }) {
   if (id === 'identity') return <Identity row={row} />;
   if (id === 'syncStatus') return <span className={`status-badge status-${statusClasses[row.syncStatus]}`}>{row.syncStatus}</span>;
   if (group === 'Moxfield Tags') return <RoleValue row={row} id={id} label={label} />;
-  if (id === 'price') {
-    const pricing = row.pricing;
-    const coverage = `${pricing.pricedCopies} of ${pricing.totalCopies ?? 'unknown'} primary copies priced`;
-    const provenance = `${pricing.source ?? 'Provider unavailable'} · ${pricing.asOf ? `Price as of ${new Date(pricing.asOf).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'Price date unavailable'} · ${coverage}`;
-    return <Link prefetch={false} className="metric-link" href={`/decks/${row.id}#price-details`} title={provenance}>
-      {value == null ? <Missing /> : displayValue(id, value)}{pricing.partial && <small className="metric-partial">partial</small>}
-      <span className="sr-only"> · {provenance}. View price details.</span>
-    </Link>;
-  }
+  if (id === 'price') return <Link prefetch={false} className="metric-link" href={`/decks/${row.id}#price-details`} title="View price details">
+    {value == null ? <Missing /> : displayValue(id, value)}
+    <span className="sr-only"> · View price details</span>
+  </Link>;
   if (id === 'mvWithLands' || id === 'mvWithoutLands') return <Link prefetch={false} className="metric-link" href={`/decks/${row.id}?mv=${id === 'mvWithLands' ? 'with-lands' : 'without-lands'}#mana-curve`} title="Quantity-weighted average from saved primary card mana values. View curve.">{value == null ? <Missing /> : displayValue(id, value)}</Link>;
   return value == null ? <Missing /> : displayValue(id, value);
 }
@@ -117,7 +114,7 @@ const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, bench
       <dl className="overview-metrics">
         <div>
           <dt>Combined deck price</dt>
-          <dd className="overview-value">{summary.price == null ? <Missing /> : displayValue('price', summary.price)}{priceCoverage.partial && <span className="metric-partial">Partial</span>}</dd>
+          <dd className="overview-value">{summary.price == null ? <Missing /> : displayValue('price', summary.price)}</dd>
           <dd>{priceCoverage.pricedDecks} / {rows.length} decks priced · {integer.format(priceCoverage.pricedCopies)} / {priceCoverage.totalCopies == null ? 'unknown' : integer.format(priceCoverage.totalCopies)} copies priced</dd>
           <dd>Shared cards count in each deck; not collection value.</dd>
         </div>
@@ -169,13 +166,16 @@ function MedianLegend({ columns, metrics, sample }: { columns: Column[]; metrics
       <span className="heat--2">Below median</span><span className="heat-0">At median</span><span className="heat-2">Above median</span>
       <p>Compared with matching decks, not deck quality.</p>
     </div>
-    <p><strong>0</strong> means a verified zero; <strong>—</strong> means unavailable.</p>
-    <p>Draw, Ramp, Removal, Protection, and Win Cons total weighted points across card copies, including fractional points. Card Types show primary-deck copies; a multitype card counts in each applicable column.</p>
-    <details className="range-legend"><summary>Metric ranges &amp; coverage</summary><ul>{columns.map(({ id, label, group }) => {
-      const { min, max, median, known } = metrics[id];
-      const unit = group === 'Devotion' ? 'pips' : isScoredRole(id) ? 'points' : 'copies';
-      return <li key={id}>{label}: {min == null ? 'Unavailable' : `${min}–${max} ${unit} · median ${median}`} · {known} / {sample} decks</li>;
-    })}</ul></details>
+    <details className="range-legend"><summary>Metric definitions &amp; coverage</summary>
+      <p>The summary shows a price total, mean mana values, and medians for counts and scores across matching favorites.</p>
+      <p><strong>0</strong> means a verified zero; <strong>—</strong> means unavailable.</p>
+      <p>Draw, Ramp, Removal, Protection, and Win Cons total weighted points across card copies, including fractional points. Card Types show primary-deck copies; a multitype card counts in each applicable column.</p>
+      <ul>{columns.map(({ id, label, group }) => {
+        const { min, max, median, known } = metrics[id];
+        const unit = group === 'Devotion' ? 'pips' : isScoredRole(id) ? 'points' : 'copies';
+        return <li key={id}>{label}: {min == null ? 'Unavailable' : `${min}–${max} ${unit} · median ${median}`} · {known} / {sample} decks</li>;
+      })}</ul>
+    </details>
   </div>;
 }
 
@@ -209,7 +209,7 @@ function SelectedComparison({ selected, roles, benchmark, clear }: {
   </section>;
 }
 
-export function Dashboard({ data, notice, error }: DashboardProps) {
+export function Dashboard({ data, account, notice, error }: DashboardProps) {
   const [view, setView] = useState<ManagementView | null>(null);
   const [filters, setFilters] = useState({ search: '', color: '', status: '' });
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -241,17 +241,21 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
     <header className="masthead">
       <div className="masthead-inner">
         <Link className="wordmark" href="/" aria-label="Deck Ledger home"><span className="brand-symbol" aria-hidden="true">DL</span> Deck Ledger</Link>
-        <nav aria-label="Account"><a href={profileUrl(PROFILE)} target="_blank" rel="noreferrer">{PROFILE} <span aria-hidden="true">↗</span></a><Operation op="logout" className="button-quiet">Sign out</Operation></nav>
+        <nav aria-label="Account">
+          <a href={profileUrl(PROFILE)} target="_blank" rel="noreferrer">{PROFILE} <span aria-hidden="true">↗</span></a>
+          {account === 'sign-out' && <Operation op="logout" className="button-quiet">Sign out</Operation>}
+          {account === 'sign-in' && <Link href="/?signIn=1">Owner sign in</Link>}
+        </nav>
       </div>
     </header>
     <main className="shell dashboard">
       <section className="page-heading" aria-labelledby="page-title">
-        <div><p className="eyebrow">Moxfield / Favorites</p><h1 id="page-title">Deck comparison</h1><p className="lede">Read your favorites side by side, from mana pips to the roles you tag.</p></div>
+        <h1 id="page-title">Deck comparison</h1>
         {discovery && <div className="heading-actions"><button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Add deck</button><button type="button" className="button-secondary" aria-haspopup="dialog" onClick={() => setView('roster')}>Manage favorites</button><Operation op="sync" className="button-secondary" disabled={!data.source.favorites && (!data.source.refresh || !activeCount)}>Sync now</Operation></div>}
       </section>
       {!view && <Feedback notice={notice} error={error} />}
       <div className="source-strip">
-        <span><i className={`status-dot${discovery && data.source.refresh ? ' is-live' : ''}`} aria-hidden="true" />{!discovery ? 'Read-only demo · saved snapshots' : data.source.refresh ? 'Approved refresh available' : 'Refresh unavailable · saved snapshots only'}</span>
+        <span><i className={`status-dot${discovery && data.source.refresh ? ' is-live' : ''}`} aria-hidden="true" />{!discovery ? 'Read-only · saved snapshots' : data.source.refresh ? 'Approved refresh available' : 'Refresh unavailable · saved snapshots only'}</span>
         <span>Last successful sync <strong>{timestamp(data.settings.lastSuccess)}</strong></span>
         <span><strong>{data.rows.length}</strong> favorites{discovery && <> · <strong>{activeCount}</strong> unpaused · {data.decks.length} tracked</>}</span>
       </div>
@@ -314,14 +318,11 @@ export function Dashboard({ data, notice, error }: DashboardProps) {
             })}</tbody>
             <tfoot><tr><th scope="row" className="sticky-name">Filtered summary</th>{metrics.map(column => <td key={column.id} className={column.numeric ? 'numeric' : ''}>
               {summary[column.id] == null ? <Missing /> : displayValue(column.id, summary[column.id])}
-              {column.aggregate === 'median' && <small>Median</small>}
-              {column.id === 'price' && <small>Total · {priceCoverage.partial ? 'Partial · ' : ''}{priceCoverage.pricedDecks}/{priceCoverage.totalDecks} decks priced</small>}
-              {(column.id === 'mvWithLands' || column.id === 'mvWithoutLands') && <small>Mean · {manaCoverage[column.id]}/{rows.length} decks known</small>}
             </td>)}</tr></tfoot>
           </table>
         </div> : <div className="empty-state">
           <h3>{data.rows.length ? 'No favorites match these filters.' : 'No favorites yet.'}</h3>
-          <p>{data.rows.length ? 'Change your search or clear filters to see more decks.' : discovery ? `Copy owned deck URLs from ${PROFILE}’s Moxfield Favorites. Tracked decks are not favorites until you choose them.` : 'No saved Favorites are available in this demo.'}</p>
+          <p>{data.rows.length ? 'Change your search or clear filters to see more decks.' : discovery ? `Copy owned deck URLs from ${PROFILE}’s Moxfield Favorites. Tracked decks are not favorites until you choose them.` : 'No saved Favorites are available.'}</p>
           {discovery && !data.rows.length && <button type="button" aria-haspopup="dialog" onClick={() => setView('add')}>Paste Favorites URLs</button>}
         </div>}
         {rows.length > 0 && <MedianLegend columns={medianColumns} metrics={benchmark.metrics} sample={benchmark.sample} />}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { enrichCardMetadata } from '../lib/card-metadata';
 import { fetchDeck, fetchProfile, SourceError, sourceStatus } from '../lib/source';
 
 const id = 'AAAAAAAAAAAAAAAAAAAAAA';
@@ -63,6 +64,41 @@ test('authorized direct snapshots use actual card names, retain all board quanti
     enableDirect();
     mock.mock.restore();
   }
+});
+
+test('direct decks prefer Moxfield Card Kingdom prices without substituting finishes or overwriting quotes', async t => {
+  enableDirect();
+  const foil = row('Foil fixture', 1, 'Creature', '{G}');
+  const unquoted = row('Unquoted fixture', 2, 'Instant', '{U}');
+  const etched = row('Etched fixture', 3, 'Creature', '{U}');
+  const board = { count: 6, cards: {
+    foil: { ...foil, finish: 'foil', card: { ...foil.card, cmc: 1, prices: { ck: 7.31, ck_foil: 11.99, ck_buy_foil: 4 } } },
+    unquoted: { ...unquoted, card: { ...unquoted.card, cmc: 1, prices: { ck: 1.001, ck_foil: 5 } } },
+    etched: { ...etched, finish: 'etched', card: { ...etched.card, cmc: 1, prices: { ck_foil: 10 } } },
+  } };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...payload, boards: { mainboard: board, commanders: payload.boards.commanders } }));
+  const snapshot = await fetchDeck(id);
+  const quote = snapshot.cards[0].priceUsd;
+  assert.equal(quote?.cents, 1199);
+  assert.equal(quote?.vendor, 'Moxfield (Card Kingdom)');
+  assert.ok(quote && Number.isFinite(Date.parse(quote.asOf)));
+  assert.deepEqual(snapshot.cards.slice(1).map(card => card.priceUsd), [undefined, undefined]);
+  const enriched = await enrichCardMetadata(snapshot, {
+    now: () => new Date('2026-12-06T00:00:00.000Z'),
+    wait: async () => {},
+    fetch: async (_, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)).identifiers, [
+        { set: 'tst', collector_number: '2' }, { set: 'tst', collector_number: '3' },
+      ]);
+      return Response.json({ object: 'list', data: [
+        { object: 'card', name: 'Unquoted fixture', set: 'tst', collector_number: '2', prices: { usd: '3.40', usd_foil: '50.00' } },
+        { object: 'card', name: 'Etched fixture', set: 'tst', collector_number: '3', prices: { usd_foil: '50.00' } },
+      ] });
+    },
+  });
+  assert.equal(enriched.cards[0].priceUsd, quote);
+  assert.equal(enriched.cards[1].priceUsd?.cents, 340);
+  assert.equal(enriched.cards[2].priceUsd, undefined);
 });
 
 test('direct discovery walks every author page through the throttle and honors 429 responses', async t => {

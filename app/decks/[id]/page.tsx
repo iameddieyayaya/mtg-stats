@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { CURVE_BINS, activeSnapshot, manaDetails, priceDetails, scoreFormula, tagDetails } from '@/lib/analytics';
-import { sessionRole } from '@/lib/auth';
+import { loginMode, sessionRole } from '@/lib/auth';
 import { getSettings, getTracked, isDeckId } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
 import { BOARDS, BOARD_NAMES, DEMO_DECK_PREFIX, SCORE_LABELS, TAG_COLUMNS, deckLabel, deckUrl, isScoredRole, type Card } from '@/lib/types';
@@ -27,11 +27,11 @@ function averageText(value: number | null | undefined) {
 
 export default async function Detail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ notice?: string; error?: string; tag?: string; score?: string; mv?: string }> }) {
   const role = await sessionRole();
-  if (!role) redirect('/');
+  if (!role && loginMode() === 'demo') redirect('/');
   const [{ id }, flash] = await Promise.all([params, searchParams]);
   if (!isDeckId(id)) notFound();
   const [deck, { settings }] = await Promise.all([getTracked(id), getSettings()]);
-  if (!deck || (role === 'demo' && !deck.isFavorite)) notFound();
+  if (!deck || (role !== 'owner' && !deck.isFavorite)) notFound();
   const demo = id.startsWith(DEMO_DECK_PREFIX);
   const label = deckLabel(deck);
   const snapshot = activeSnapshot(deck);
@@ -80,15 +80,18 @@ export default async function Detail({ params, searchParams }: { params: Promise
         <p className={styles.priceTotal}>{priceText(pricing.cents)}</p>
         <p>{pricing.pricedCopies} of {pricing.totalCopies ?? 'unknown'} primary copies priced. {pricing.partial ? 'Partial: unpriced copies are not treated as free.' : pricing.cents === null ? 'A verified USD price is unavailable.' : pricing.reported ? 'Provider-reported primary-deck total.' : 'Complete primary-deck price coverage.'}</p>
         <p>Provider: {pricing.source ?? 'Unavailable'} · Price as of: {pricing.asOf ? `${date.format(new Date(pricing.asOf))} UTC` : 'Unavailable'}</p>
-        <p>Selected-printing prices use the stored finish; missing finish prices are not substituted. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
+        <p>Quotes use the selected printing and finish. Direct Moxfield sync prefers Card Kingdom; Scryfall fills in missing USD quotes for the same finish when available. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
         {pricing.contributors.length ? <div className={styles.scroller} role="region" aria-label="Saved price contributors" tabIndex={0}>
-          <table><thead><tr><th scope="col">Card / board</th><th scope="col">Printing / finish</th><th scope="col">Unit USD × copies</th><th scope="col">Total USD</th></tr></thead>
-            <tbody>{pricing.contributors.map(({ card, unitCents, totalCents }, index) => <tr key={`${card.board}:${card.name}:${index}`}>
+          <table><thead><tr><th scope="col">Card / board</th><th scope="col">Printing / finish</th><th scope="col">Source</th><th scope="col">Unit USD × copies</th><th scope="col">Total USD</th></tr></thead>
+            <tbody>{pricing.contributors.map(({ card, unitCents, totalCents, source }, index) => <tr key={`${card.board}:${card.name}:${index}`}>
               <td>{card.name}<small className={styles.boardLabel}>{BOARD_NAMES[card.board]}</small></td>
-              <td><Printing card={card} /></td><td>{priceText(unitCents)} × {card.quantity}</td><td>{priceText(totalCents)}</td>
+              <td><Printing card={card} /></td><td>{source}</td><td>{priceText(unitCents)} × {card.quantity}</td><td>{priceText(totalCents)}</td>
             </tr>)}</tbody>
           </table>
         </div> : <p>{pricing.reported ? 'The provider reported a deck total; per-card price contributions are unavailable.' : 'No priced card contributions are available in this saved snapshot.'}</p>}
+        {pricing.unpriced.length > 0 && <details className={styles.board}><summary>Unpriced copies</summary>
+          <ul>{pricing.unpriced.map((card, index) => <li key={`${card.board}:${card.name}:${index}`}>{card.quantity} × {card.name} · <Printing card={card} /></li>)}</ul>
+        </details>}
       </section>
       <div className={styles.grid}>
         <section className={styles.panel} id="tag-contributors" aria-labelledby="tag-title">
