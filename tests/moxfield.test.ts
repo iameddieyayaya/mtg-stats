@@ -67,7 +67,7 @@ test('authorized direct snapshots use actual card names, retain all board quanti
   }
 });
 
-test('direct decks prefer TCGplayer but use exact foil quotes before nonfoil fallbacks', async t => {
+test('direct decks save both markets and TCGplayer uses exact foil quotes before nonfoil fallbacks', async t => {
   enableDirect();
   const foil = row('Foil fixture', 1, 'Creature', '{G}');
   const unquoted = row('Unquoted fixture', 2, 'Instant', '{U}');
@@ -85,7 +85,7 @@ test('direct decks prefer TCGplayer but use exact foil quotes before nonfoil fal
       etched: { ...etched, finish: 'etched', card: { ...etched.card, cmc: 1, prices: { usd: 6, usd_foil: 10 } } },
       nonfoil: { ...nonfoil, card: { ...nonfoil.card, cmc: 1, prices: { ck: 9, usd: 2.49, usd_foil: 7 } } },
       free: { ...free, card: { ...free.card, cmc: 1, prices: { ck: 4, usd: 0 } } },
-      fallback: { ...fallback, finish: 'foil', card: { ...fallback.card, cn: '6', cmc: 1, prices: { usd: 7.31 } } },
+      fallback: { ...fallback, finish: 'foil', card: { ...fallback.card, cn: '6', cmc: 1, prices: { usd: 7.31, ck: 10.30 } } },
       exactFallback: { ...exactFallback, finish: 'foil', card: { ...exactFallback.card, cn: '7', cmc: 1, prices: { usd: 4.15, usd_foil: null } } },
     } },
     commanders: { count: 1, cards: { commander: { ...commander, card: { ...commander.card, cmc: 1, prices: { usd: 4.25 } } } } },
@@ -105,8 +105,8 @@ test('direct decks prefer TCGplayer but use exact foil quotes before nonfoil fal
     wait: async () => {},
     fetch: async (_, init) => {
       assert.deepEqual(JSON.parse(String(init?.body)).identifiers, [
-        { set: 'tst', collector_number: '2' }, { set: 'tst', collector_number: '3' },
-        { set: 'tst', collector_number: '6' }, { set: 'tst', collector_number: '7' },
+        { set: 'tst', collector_number: '1' }, { set: 'tst', collector_number: '2' }, { set: 'tst', collector_number: '3' },
+        { set: 'tst', collector_number: '4' }, { set: 'tst', collector_number: '6' }, { set: 'tst', collector_number: '7' },
       ]);
       return Response.json({ object: 'list', data: [
         { object: 'card', name: 'Unquoted fixture', set: 'tst', collector_number: '2', prices: { usd: '3.40', usd_foil: '50.00' } },
@@ -124,6 +124,9 @@ test('direct decks prefer TCGplayer but use exact foil quotes before nonfoil fal
   assert.deepEqual(enriched.cards[6].priceUsd, { cents: 525, asOf: '2026-12-06T00:00:00.000Z' });
   const combined = priceDetails(enriched);
   assert.deepEqual([combined.cents, combined.pricedCopies, combined.totalCopies, combined.source], [4963, 12, 15, 'Mixed sources']);
+  const kingdom = priceDetails(enriched, 'card-kingdom');
+  assert.deepEqual([kingdom.cents, kingdom.pricedCopies, kingdom.totalCopies, kingdom.source], [7461, 10, 15, 'Moxfield (Card Kingdom)']);
+  assert.equal(kingdom.contributors.find(entry => entry.card.name === fallback.card.name)?.fallbackFinish, 'nonfoil');
 });
 
 test('direct discovery walks every author page through the throttle and honors 429 responses', async t => {

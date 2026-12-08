@@ -44,7 +44,13 @@ export type TagScope = 'deck' | 'global' | 'mixed' | 'unknown';
 
 export type Printing = { set: string; collector: string; finish: 'nonfoil' | 'foil' | 'etched' | null };
 export const MOXFIELD_PRICE_VENDOR = 'Moxfield (TCGplayer)';
-export const MOXFIELD_PRICE_VENDORS = [MOXFIELD_PRICE_VENDOR, 'Moxfield (Card Kingdom)'] as const;
+export const CARD_KINGDOM_PRICE_VENDOR = 'Moxfield (Card Kingdom)';
+export const MOXFIELD_PRICE_VENDORS = [MOXFIELD_PRICE_VENDOR, CARD_KINGDOM_PRICE_VENDOR] as const;
+export const PRICE_MARKETS = { tcgplayer: 'TCGplayer Market', 'card-kingdom': 'Card Kingdom' } as const;
+export type PriceMarket = keyof typeof PRICE_MARKETS;
+export const PRICE_MARKET_COOKIE = 'deck_ledger_price_market';
+export const priceMarketOf = (value: unknown): PriceMarket => value === 'card-kingdom' ? value : 'tcgplayer';
+type UnitPrice = { cents: number; asOf: string; fallbackFinish?: 'nonfoil' };
 export type Card = {
   board: Board;
   name: string;
@@ -55,8 +61,10 @@ export type Card = {
   manaCost?: string | null;
   manaValue?: number | null;
   typeLine?: string | null;
+  thumbnailUrl?: string;
   // USD quote for this printing. A nonfoil fallback can price a foil copy. An unlabeled vendor is Scryfall.
-  priceUsd?: { cents: number; asOf: string; vendor?: (typeof MOXFIELD_PRICE_VENDORS)[number]; fallbackFinish?: 'nonfoil' };
+  priceUsd?: UnitPrice & { vendor?: (typeof MOXFIELD_PRICE_VENDORS)[number] };
+  cardKingdomPriceUsd?: UnitPrice;
 };
 export type Snapshot = {
   name: string;

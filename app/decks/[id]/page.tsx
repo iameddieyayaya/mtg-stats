@@ -1,10 +1,11 @@
 import Link from 'next/link';
+import { cookies } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { CURVE_BINS, activeSnapshot, manaDetails, priceDetails, scoreFormula, tagDetails } from '@/lib/analytics';
 import { loginMode, sessionRole } from '@/lib/auth';
 import { getSettings, getTracked, isDeckId } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
-import { BOARDS, BOARD_NAMES, DEMO_DECK_PREFIX, SCORE_LABELS, TAG_COLUMNS, deckLabel, deckUrl, isScoredRole, type Card } from '@/lib/types';
+import { BOARDS, BOARD_NAMES, DEMO_DECK_PREFIX, PRICE_MARKET_COOKIE, PRICE_MARKETS, SCORE_LABELS, TAG_COLUMNS, deckLabel, deckUrl, isScoredRole, priceMarketOf, type Card } from '@/lib/types';
 import { mutate } from '../../actions';
 import styles from '../../secondary.module.css';
 
@@ -28,7 +29,7 @@ function averageText(value: number | null | undefined) {
 export default async function Detail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ notice?: string; error?: string; tag?: string; score?: string; mv?: string }> }) {
   const role = await sessionRole();
   if (!role && loginMode() === 'demo') redirect('/');
-  const [{ id }, flash] = await Promise.all([params, searchParams]);
+  const [{ id }, flash, cookieStore] = await Promise.all([params, searchParams, cookies()]);
   if (!isDeckId(id)) notFound();
   const [deck, { settings }] = await Promise.all([getTracked(id), getSettings()]);
   if (!deck || (role !== 'owner' && !deck.isFavorite)) notFound();
@@ -40,8 +41,9 @@ export default async function Detail({ params, searchParams }: { params: Promise
   const selectedMana = withLands ? mana.withLands : mana.withoutLands;
   const curve = selectedMana.curve;
   const peak = curve ? Math.max(1, ...curve) : 1;
-  const pricing = priceDetails(snapshot);
-  const fallbackCopies = pricing.contributors.reduce((count, { card }) => count + (card.priceUsd?.fallbackFinish === 'nonfoil' ? card.quantity : 0), 0);
+  const market = priceMarketOf(cookieStore.get(PRICE_MARKET_COOKIE)?.value);
+  const pricing = priceDetails(snapshot, market);
+  const fallbackCopies = pricing.contributors.reduce((count, { card, fallbackFinish }) => count + (fallbackFinish ? card.quantity : 0), 0);
   const tags = tagDetails(deck, settings);
   const selectedScore = isScoredRole(flash.score) ? flash.score : null;
   const selectedCount = TAG_COLUMNS.find(column => !isScoredRole(column) && column === flash.tag);
@@ -77,17 +79,17 @@ export default async function Detail({ params, searchParams }: { params: Promise
         </dl>
       </section>
       <section className={`${styles.panel} ${styles.pricePanel}`} id="price-details" aria-labelledby="price-title">
-        <h2 id="price-title">Deck price · USD{pricing.partial ? ' · partial' : ''}</h2>
+        <h2 id="price-title">Deck price · {PRICE_MARKETS[market]} · USD{pricing.partial ? ' · partial' : ''}</h2>
         <p className={styles.priceTotal}>{priceText(pricing.cents)}</p>
         <p>{pricing.pricedCopies} of {pricing.totalCopies ?? 'unknown'} primary copies priced. {pricing.partial ? 'Partial: unpriced copies are not treated as free.' : pricing.cents === null ? 'A verified USD price is unavailable.' : pricing.reported ? 'Provider-reported primary-deck total.' : 'Complete primary-deck price coverage.'}</p>
         {fallbackCopies > 0 && <p>{fallbackCopies} foil {fallbackCopies === 1 ? 'copy uses' : 'copies use'} a nonfoil price.</p>}
         <p>Provider: {pricing.source ?? 'Unavailable'} · Price as of: {pricing.asOf ? `${date.format(new Date(pricing.asOf))} UTC` : 'Unavailable'}</p>
-        <p>Direct Moxfield sync prefers TCGplayer Market prices, then Scryfall for the same printing and finish. If a foil price is unavailable, the same printing’s nonfoil price is used and labeled below. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
+        <p>{market === 'card-kingdom' ? 'This view uses Card Kingdom quotes saved from Moxfield. It never substitutes a different vendor.' : 'This view prefers TCGplayer Market quotes, then Scryfall for the same printing and finish.'} If a foil price is unavailable, the same printing’s nonfoil price is used and labeled below. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
         {pricing.contributors.length ? <div className={styles.scroller} role="region" aria-label="Saved price contributors" tabIndex={0}>
           <table><thead><tr><th scope="col">Card / board</th><th scope="col">Printing / finish</th><th scope="col">Source</th><th scope="col">Unit USD × copies</th><th scope="col">Total USD</th></tr></thead>
-            <tbody>{pricing.contributors.map(({ card, unitCents, totalCents, source }, index) => <tr key={`${card.board}:${card.name}:${index}`}>
+            <tbody>{pricing.contributors.map(({ card, unitCents, totalCents, source, fallbackFinish }, index) => <tr key={`${card.board}:${card.name}:${index}`}>
               <td>{card.name}<small className={styles.boardLabel}>{BOARD_NAMES[card.board]}</small></td>
-              <td><Printing card={card} /></td><td>{source}{card.priceUsd?.fallbackFinish === 'nonfoil' && <small className={styles.boardLabel}>Nonfoil fallback</small>}</td><td>{priceText(unitCents)} × {card.quantity}</td><td>{priceText(totalCents)}</td>
+              <td><Printing card={card} /></td><td>{source}{fallbackFinish && <small className={styles.boardLabel}>Nonfoil fallback</small>}</td><td>{priceText(unitCents)} × {card.quantity}</td><td>{priceText(totalCents)}</td>
             </tr>)}</tbody>
           </table>
         </div> : <p>{pricing.reported ? 'The provider reported a deck total; per-card price contributions are unavailable.' : 'No priced card contributions are available in this saved snapshot.'}</p>}

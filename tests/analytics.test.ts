@@ -94,6 +94,7 @@ function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'
 
 test('favorite cards rank shared primary nonlands once per matching favorite and report type coverage', () => {
   const sharedName = 'Wanderer’s Call // Echo';
+  const thumbnailUrl = 'https://cards.scryfall.io/thumb/front/6/2/62061e7c-cf19-4f03-b8fa-2bdba62d6b0b.webp';
   const card = (name: string, type = 'Instant') => metricCard(name, 1, null, type);
   const shared = {
     ...metricCard(sharedName, 3, null, 'Instant // Sorcery'),
@@ -106,7 +107,7 @@ test('favorite cards rank shared primary nonlands once per matching favorite and
   const uncertain = card('Uncertain spell');
   const stale = card('Stale spell');
   const a = { ...tracked({ ...metricSnapshot([
-    shared, { ...shared, quantity: 2, printing: { set: 'other', collector: '8', finish: 'foil' } },
+    shared, { ...shared, quantity: 2, thumbnailUrl, printing: { set: 'other', collector: '8', finish: 'foil' } },
     beta, alpha, solo, ...lands, uncertain, stale, card('Sideboard spell'),
   ]), name: 'Pair A' }), id: 'a' };
   const b = { ...tracked(metricSnapshot([stale]), { ...metricSnapshot([
@@ -123,12 +124,12 @@ test('favorite cards rank shared primary nonlands once per matching favorite and
   const index = favoriteCardIndex(decks);
   const favorites = favoriteRows(decks, scoringSettings);
   assert.deepEqual(sharedFavoriteCards(index, favorites), {
-    entries: [{ name: sharedName, deckCount: 3 }, { name: 'Alpha charm', deckCount: 2 }, { name: 'Beta charm', deckCount: 2 }],
+    entries: [{ name: sharedName, deckCount: 3, thumbnailUrl }, { name: 'Alpha charm', deckCount: 2 }, { name: 'Beta charm', deckCount: 2 }],
     completeDecks: 2,
   });
   const matching = (search: string) => comparisonModel(favorites, { filters: { search } }).rows;
   assert.deepEqual(sharedFavoriteCards(index, matching('Pair')), {
-    entries: [{ name: 'Alpha charm', deckCount: 2 }, { name: 'Beta charm', deckCount: 2 }, { name: sharedName, deckCount: 2 }],
+    entries: [{ name: 'Alpha charm', deckCount: 2 }, { name: 'Beta charm', deckCount: 2 }, { name: sharedName, deckCount: 2, thumbnailUrl }],
     completeDecks: 1,
   });
   assert.deepEqual(sharedFavoriteCards(index, matching('Combined')), { entries: [], completeDecks: 1 });
@@ -470,12 +471,13 @@ test('prices exact primary printing copies, keeps partial totals explicit, and r
     [['Commander', 400, 1, 400], ['Two copies', 125, 2, 250]]);
   assert.deepEqual(result.unpriced.map(card => card.name), ['Unknown price']);
   assert.equal(analyticsRow(tracked(null, snapshot), scoringSettings).values.price, 650);
-  const mixed = priceDetails({ ...snapshot, cards: snapshot.cards.map(card => card.name === 'Commander'
-    ? { ...card, priceUsd: { cents: 500, asOf: at, vendor: 'Moxfield (Card Kingdom)' } }
-    : card) });
-  assert.equal(mixed.cents, 750);
-  assert.equal(mixed.source, 'Mixed sources');
-  assert.deepEqual(mixed.contributors.map(entry => entry.source), ['Moxfield (Card Kingdom)', 'Scryfall']);
+  const legacy = { ...snapshot, cards: snapshot.cards.map(card => card.name === 'Commander'
+    ? { ...card, priceUsd: { cents: 500, asOf: at, vendor: 'Moxfield (Card Kingdom)' as const } }
+    : card) };
+  const kingdom = priceDetails(legacy, 'card-kingdom');
+  assert.deepEqual([kingdom.cents, kingdom.pricedCopies, kingdom.source], [500, 1, 'Moxfield (Card Kingdom)']);
+  assert.equal(priceDetails(legacy).cents, 250);
+  assert.equal(analyticsRow(tracked(null, legacy), scoringSettings, 'card-kingdom').values.price, 500);
   assert.equal(priceDetails({ ...snapshot, completeBoards: ['main'] }).cents, null);
   assert.equal(priceDetails(metricSnapshot([quoted('No quote', 1, null)])).cents, null);
   const verified = priceDetails({ ...snapshot, price: { amount: 32.5, currency: 'USD', vendor: 'Verified vendor', asOf: at, basis: 'primary-selected-printings' } });

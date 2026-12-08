@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Card, Snapshot } from './types';
-import { normalizePrintingName as normalizeName, primaryCards, printingLookupKey as key } from './snapshot';
+import { isScryfallThumbnail, normalizePrintingName as normalizeName, primaryCards, printingLookupKey as key } from './snapshot';
 
 const COLLECTION_URL = 'https://api.scryfall.com/cards/collection';
 const BATCH_SIZE = 75;
@@ -68,6 +68,20 @@ function matchesName(card: Card, result: RecordValue): boolean {
   return names.some(name => typeof name === 'string' && normalizeName(name) === normalizeName(card.name));
 }
 
+function cardThumbnail(result: RecordValue, name: string) {
+  if (result.image_status === 'missing' || result.image_status === 'placeholder') return undefined;
+  const thumbnail = (images: unknown) => {
+    if (!record(images)) return undefined;
+    return isScryfallThumbnail(images.thumb) ? images.thumb : isScryfallThumbnail(images.small) ? images.small : undefined;
+  };
+  const single = thumbnail(result.image_uris);
+  if (single || !Array.isArray(result.card_faces)) return single;
+  const normalized = normalizeName(name);
+  const face = result.card_faces.find(face => record(face) && typeof face.name === 'string' && normalizeName(face.name) === normalized);
+  const selected = face ?? result.card_faces[0]; // Combined names show the front face.
+  return record(selected) ? thumbnail(selected.image_uris) : undefined;
+}
+
 async function lookup(identifiers: { set: string; collector_number: string }[], dependencies: Dependencies): Promise<unknown> {
   const pending = queue.then(async () => {
     const delay = REQUEST_INTERVAL_MS - (Date.now() - lastRequestAt);
@@ -113,26 +127,30 @@ function selectedPrice(card: Card, result: RecordValue, asOf: string): Card['pri
 export async function enrichCardMetadata(snapshot: Snapshot, dependencies: Dependencies = {}): Promise<Snapshot> {
   const cached = new Map<string, Card>();
   for (const card of dependencies.cachedCards ?? []) {
-    if (card.printing && (card.manaCost != null || card.typeLine != null || card.manaValue != null)) cached.set(key(card.printing.set, card.printing.collector), card);
+    if (card.printing && (card.manaCost != null || card.typeLine != null || card.manaValue != null || card.thumbnailUrl)) {
+      cached.set(key(card.printing.set, card.printing.collector), card);
+    }
   }
   let changed = false;
   const withCached = cached.size === 0 ? snapshot.cards : snapshot.cards.map(card => {
-    if (!card.printing || completeMetadata(card)) return card;
+    if (!card.printing || (completeMetadata(card) && card.thumbnailUrl)) return card;
     const previous = cached.get(key(card.printing.set, card.printing.collector));
     if (!previous || normalizeName(card.name) !== normalizeName(previous.name)) return card;
     const manaCost = card.manaCost ?? previous.manaCost;
     const typeLine = card.typeLine ?? previous.typeLine;
     const manaValue = card.manaValue ?? previous.manaValue;
-    if (manaCost === card.manaCost && typeLine === card.typeLine && manaValue === card.manaValue) return card;
+    const thumbnailUrl = card.thumbnailUrl ?? previous.thumbnailUrl;
+    if (manaCost === card.manaCost && typeLine === card.typeLine && manaValue === card.manaValue && thumbnailUrl === card.thumbnailUrl) return card;
     changed = true;
-    return { ...card, manaCost, typeLine, manaValue };
+    return { ...card, manaCost, typeLine, manaValue, ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }) };
   });
   const primary = new Set(primaryCards({ ...snapshot, cards: withCached }) ?? []);
   const needsPrice = (card: Card) => primary.has(card) && card.printing?.finish != null
     && (card.priceUsd === undefined || card.priceUsd.fallbackFinish === 'nonfoil');
+  const needsThumbnail = (card: Card) => primary.has(card) && card.thumbnailUrl === undefined;
   const identifiers = new Map<string, { set: string; collector_number: string }>();
   for (const card of withCached) {
-    if (completeMetadata(card) && !needsPrice(card)) continue;
+    if (completeMetadata(card) && !needsPrice(card) && !needsThumbnail(card)) continue;
     const printing = card.printing;
     if (!printing || !printing.set.trim() || !printing.collector.trim()) continue;
     const set = printing.set.toLowerCase();
@@ -163,20 +181,22 @@ export async function enrichCardMetadata(snapshot: Snapshot, dependencies: Depen
     }
   }
   const cards = withCached.map(card => {
-    if (!card.printing || (completeMetadata(card) && !needsPrice(card))) return card;
+    if (!card.printing || (completeMetadata(card) && !needsPrice(card) && !needsThumbnail(card))) return card;
     const retrieved = found.get(key(card.printing.set, card.printing.collector));
     if (!retrieved || !matchesName(card, retrieved.card)) return card;
     const metadata = canonicalCardMetadata(retrieved.card, card.name);
     const priceUsd = needsPrice(card) ? selectedPrice(card, retrieved.card, retrieved.asOf) : undefined;
+    const thumbnailUrl = needsThumbnail(card) ? cardThumbnail(retrieved.card, card.name) : undefined;
     if ((card.manaCost != null || metadata.manaCost === undefined)
         && (card.typeLine != null || metadata.typeLine === undefined)
         && (card.manaValue != null || metadata.manaValue === undefined)
-        && priceUsd === undefined) return card;
+        && priceUsd === undefined && thumbnailUrl === undefined) return card;
     changed = true;
     return {
       ...card, manaCost: card.manaCost ?? metadata.manaCost,
       typeLine: card.typeLine ?? metadata.typeLine, manaValue: card.manaValue ?? metadata.manaValue,
       ...(priceUsd === undefined ? {} : { priceUsd }),
+      ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }),
     };
   });
   return changed ? { ...snapshot, cards } : snapshot;

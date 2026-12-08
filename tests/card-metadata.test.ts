@@ -25,6 +25,8 @@ function fixtureFetch(data: unknown, bodies: unknown[] = []): typeof fetch {
 
 const noWait = async () => {};
 const remote = (name: string, collector_number: string, fields: Record<string, unknown>) => ({ object: 'card', name, set: 'tst', collector_number, layout: 'normal', ...fields });
+const frontThumb = 'https://cards.scryfall.io/thumb/front/6/2/62061e7c-cf19-4f03-b8fa-2bdba62d6b0b.webp?1783911236';
+const backThumb = 'https://cards.scryfall.io/small/back/6/2/62061e7c-cf19-4f03-b8fa-2bdba62d6b0b.jpg?1783911236';
 
 test('looks up exact printings privately, matches names/faces, preserves known fields and handles not_found without positional matching', async () => {
   const input = snapshot([
@@ -131,13 +133,13 @@ test('network, access, malformed responses and missing printings leave metadata 
 });
 
 test('known printing metadata is reused across refreshes without reusing tags or overriding feed values', async () => {
-  const previous = card('Forest', '1', { manaCost: '{G}', typeLine: 'Basic Land — Forest', manaValue: 0 });
+  const previous = card('Forest', '1', { manaCost: '{G}', typeLine: 'Basic Land — Forest', manaValue: 0, thumbnailUrl: frontThumb });
   const current = card('Forest', '1', { manaCost: '', tags: ['Current tag'] });
   const output = await enrichCardMetadata(snapshot([current]), {
     cachedCards: [previous],
     fetch: async () => assert.fail('A known printing should not be requested again'),
   });
-  assert.deepEqual(output.cards[0], { ...current, typeLine: previous.typeLine, manaValue: 0 });
+  assert.deepEqual(output.cards[0], { ...current, typeLine: previous.typeLine, manaValue: 0, thumbnailUrl: frontThumb });
 });
 
 test('complete primary printings receive exact finish USD quotes independently of metadata and deck totals', async () => {
@@ -155,17 +157,38 @@ test('complete primary printings receive exact finish USD quotes independently o
     fetch: fixtureFetch({ object: 'list', data: [remote('Exact card', '001a', {
       cmc: 9, mana_cost: '{9}', type_line: 'Sorcery',
       prices: { usd: '1.23', usd_foil: '4.56', usd_etched: '7.89' },
+      image_uris: { thumb: frontThumb },
     })] }, bodies),
   });
   assert.deepEqual(bodies, [{ identifiers: [{ set: 'tst', collector_number: '001a' }] }]);
   assert.deepEqual(output.cards.map(item => item.priceUsd), [
     { cents: 123, asOf }, { cents: 456, asOf }, { cents: 789, asOf }, undefined,
   ]);
+  assert.deepEqual(output.cards.map(item => item.thumbnailUrl), [frontThumb, frontThumb, frontThumb, undefined]);
   assert.ok(output.cards.every(item => item.manaValue === 1 && item.manaCost === '{U}' && item.typeLine === 'Instant'));
   assert.deepEqual(output.cards.map(item => item.tags), input.cards.map(item => item.tags));
   assert.equal(output.price, input.price, 'independent quotes never replace or mix with a verified deck total');
   assert.equal(input.cards[0].priceUsd, undefined);
   assert.equal(await enrichCardMetadata(output, { fetch: async () => assert.fail('backfill must skip already priced rows') }), output);
+});
+
+test('artwork uses a matching face or the front of the printing, never a placeholder or another host', async () => {
+  const known = { manaCost: '{U}', manaValue: 1, typeLine: 'Creature' };
+  const input = {
+    ...snapshot([card('Front // Back', '1', known), card('Back', '1', known), card('Unsafe', '2', known), card('Placeholder', '3', known)]),
+    completeBoards: ['main', 'commander'] as Snapshot['completeBoards'],
+  };
+  const output = await enrichCardMetadata(input, {
+    wait: noWait,
+    fetch: fixtureFetch({ object: 'list', data: [
+      remote('Front // Back', '1', { card_faces: [
+        { name: 'Front', image_uris: { thumb: frontThumb } }, { name: 'Back', image_uris: { small: backThumb } },
+      ] }),
+      remote('Unsafe', '2', { image_uris: { thumb: frontThumb.replace('cards.scryfall.io', 'cards.scryfall.io.example.com') } }),
+      remote('Placeholder', '3', { image_status: 'placeholder', image_uris: { thumb: frontThumb } }),
+    ] }),
+  });
+  assert.deepEqual(output.cards.map(item => item.thumbnailUrl), [frontThumb, backThumb, undefined, undefined]);
 });
 
 test('a missing foil quote uses nonfoil for the same printing, but etched and unknown finishes do not', async () => {

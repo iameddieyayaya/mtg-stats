@@ -1,9 +1,10 @@
 import Link from 'next/link';
+import { cookies } from 'next/headers';
 import { favoriteCardIndex, favoriteRows } from '@/lib/analytics';
 import { loginConfigured, loginMode, sessionRole } from '@/lib/auth';
 import { getSettings, listTracked } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
-import { PROFILE, deckLabel } from '@/lib/types';
+import { PRICE_MARKET_COOKIE, PROFILE, deckLabel, priceMarketOf } from '@/lib/types';
 import { mutate } from './actions';
 import { Dashboard } from './dashboard';
 import styles from './secondary.module.css';
@@ -11,7 +12,7 @@ import styles from './secondary.module.css';
 type Flash = { notice?: string; error?: string; signIn?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<Flash> }) {
-  const [flash, role] = await Promise.all([searchParams, sessionRole()]);
+  const [flash, role, cookieStore] = await Promise.all([searchParams, sessionRole(), cookies()]);
   const demo = loginMode() === 'demo';
   const configured = loginConfigured();
   const owner = role === 'owner';
@@ -35,9 +36,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Fla
   }
   const [decks, { settings, discovery }] = await Promise.all([listTracked(), getSettings()]);
   const source = sourceStatus(settings.profile);
-  const rows = favoriteRows(decks, settings);
+  const priceMarket = priceMarketOf(cookieStore.get(PRICE_MARKET_COOKIE)?.value);
+  const rows = favoriteRows(decks, settings, priceMarket);
   const favoriteCards = favoriteCardIndex(decks);
   const roster = owner ? decks.map(deck => ({ id: deck.id, isFavorite: deck.isFavorite, paused: deck.paused, importedAt: deck.importedAt, lastSuccess: deck.lastSuccess, lastError: deck.lastError, name: deckLabel(deck) })) : [];
   const account = role ? 'sign-out' : configured ? 'sign-in' : null;
-  return <Dashboard data={{ decks: roster, rows, favoriteCards, settings, discovery: owner ? discovery : null, source }} account={account} notice={flash.notice} error={flash.error} />;
+  return <Dashboard data={{ decks: roster, rows, favoriteCards, priceMarket, settings, discovery: owner ? discovery : null, source }} account={account} notice={flash.notice} error={flash.error} />;
 }

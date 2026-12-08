@@ -1,4 +1,4 @@
-import { BOARD_NAMES, BOARDS, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
+import { BOARD_NAMES, BOARDS, CARD_KINGDOM_PRICE_VENDOR, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type PriceMarket, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
 import { normalizePrintingName, primaryCards } from './snapshot';
 
 type Value = string | number | null;
@@ -6,10 +6,11 @@ type Column = { id: string; label: string; group: 'Deck Info' | 'Devotion' | 'Ca
 export const SYNC_STATUSES = ['Paused', 'Refresh failed', 'Synced', 'Imported', 'No snapshot'] as const;
 type SyncStatus = typeof SYNC_STATUSES[number];
 type PriceCoverage = { pricedCopies: number; totalCopies: number | null; partial: boolean };
-type PriceContributor = { card: Card; unitCents: number; totalCents: number; source: string };
+type PriceContributor = { card: Card; unitCents: number; totalCents: number; source: string; fallbackFinish?: 'nonfoil' };
 export type AnalyticsRow = { id: string; values: Record<string, Value>; colorIdentity: ManaColor[] | null; syncStatus: SyncStatus; curve: number[] | null; pricing: PriceCoverage };
-export type FavoriteCardIndex = { cards: { name: string; deckIds: string[] }[]; completeDeckIds: string[] };
-export type SharedFavoriteCards = { entries: { name: string; deckCount: number }[]; completeDecks: number };
+type FavoriteCard = Pick<Card, 'name' | 'thumbnailUrl'>;
+export type FavoriteCardIndex = { cards: (FavoriteCard & { deckIds: string[] })[]; completeDeckIds: string[] };
+export type SharedFavoriteCards = { entries: (FavoriteCard & { deckCount: number })[]; completeDecks: number };
 export const CURVE_BINS = ['0', '1', '2', '3', '4', '5', '6', '7+'] as const;
 export type MetricStats = { known: number; min: number | null; max: number | null; median: number | null };
 
@@ -203,7 +204,7 @@ export function scoreFormula({ value, cards }: TagBreakdown): string | null {
   return `${terms.join(' + ')} = ${value}`;
 }
 
-function priceBreakdown(snapshot: Snapshot | null, primary: Card[] | null, includeContributors: boolean) {
+function priceBreakdown(snapshot: Snapshot | null, primary: Card[] | null, includeContributors: boolean, market: PriceMarket) {
   let cents = 0;
   let pricedCopies = 0;
   let totalCopies = 0;
@@ -214,16 +215,20 @@ function priceBreakdown(snapshot: Snapshot | null, primary: Card[] | null, inclu
   if (!primary || !primary.every(card => Number.isSafeInteger(card.quantity) && card.quantity > 0)) {
     return { cents: null, pricedCopies, totalCopies: null, source, asOf, partial: false, reported: false, contributors, unpriced };
   }
+  const cardKingdom = market === 'card-kingdom';
   const reported = snapshot?.price;
   const reportedCents = reported ? Math.round(reported.amount * 100) : NaN;
   if (reported?.basis === 'primary-selected-printings' && reported.currency === 'USD' && reported.vendor
+      && /\bcard kingdom\b/i.test(reported.vendor) === cardKingdom
       && reported.asOf && Number.isFinite(Date.parse(reported.asOf)) && Number.isSafeInteger(reportedCents) && reportedCents >= 0) {
     totalCopies = primary.reduce((copies, card) => copies + card.quantity, 0);
     return { cents: reportedCents, pricedCopies: totalCopies, totalCopies, source: reported.vendor, asOf: reported.asOf, partial: false, reported: true, contributors, unpriced };
   }
   for (const card of primary) {
     totalCopies += card.quantity;
-    const quote = card.priceUsd;
+    const saved = card.priceUsd;
+    const legacyCardKingdom = saved?.vendor === CARD_KINGDOM_PRICE_VENDOR;
+    const quote = cardKingdom ? card.cardKingdomPriceUsd ?? (legacyCardKingdom ? saved : undefined) : legacyCardKingdom ? undefined : saved;
     const totalCents = (quote?.cents ?? NaN) * card.quantity;
     if (!card.printing?.finish || !quote || !Number.isSafeInteger(quote.cents) || quote.cents < 0
         || !Number.isFinite(Date.parse(quote.asOf)) || !Number.isSafeInteger(cents + totalCents)) {
@@ -233,27 +238,27 @@ function priceBreakdown(snapshot: Snapshot | null, primary: Card[] | null, inclu
     cents += totalCents;
     pricedCopies += card.quantity;
     if (includeContributors) {
-      const vendor = quote.vendor ?? 'Scryfall';
+      const vendor = cardKingdom ? CARD_KINGDOM_PRICE_VENDOR : saved?.vendor ?? 'Scryfall';
       source = source === null || source === vendor ? vendor : 'Mixed sources';
       if (asOf === null || quote.asOf > asOf) asOf = quote.asOf;
-      contributors.push({ card, unitCents: quote.cents, totalCents, source: vendor });
+      contributors.push({ card, unitCents: quote.cents, totalCents, source: vendor, ...(quote.fallbackFinish ? { fallbackFinish: quote.fallbackFinish } : {}) });
     }
   }
   if (includeContributors) contributors.sort((a, b) => b.totalCents - a.totalCents || a.card.name.localeCompare(b.card.name));
   return { cents: pricedCopies ? cents : null, pricedCopies, totalCopies, source, asOf, partial: pricedCopies > 0 && pricedCopies < totalCopies, reported: false, contributors, unpriced };
 }
 
-export function priceDetails(snapshot: Snapshot | null) {
-  return priceBreakdown(snapshot, snapshot && primaryCards(snapshot), true);
+export function priceDetails(snapshot: Snapshot | null, market: PriceMarket = 'tcgplayer') {
+  return priceBreakdown(snapshot, snapshot && primaryCards(snapshot), true, market);
 }
 
-export function analyticsRow(deck: TrackedDeck, settings: TagSettings): AnalyticsRow {
+export function analyticsRow(deck: TrackedDeck, settings: TagSettings, market: PriceMarket = 'tcgplayer'): AnalyticsRow {
   const snapshot = activeSnapshot(deck);
   const colorIdentity = snapshot?.colorIdentity ?? null;
   const primary = snapshot && primaryCards(snapshot);
   const metrics = primaryMetrics(primary);
   const syncStatus: SyncStatus = deck.paused ? 'Paused' : deck.lastError ? 'Refresh failed' : deck.remoteSnapshot ? 'Synced' : deck.importedSnapshot ? 'Imported' : 'No snapshot';
-  const { cents, pricedCopies, totalCopies, partial } = priceBreakdown(snapshot, primary, false);
+  const { cents, pricedCopies, totalCopies, partial } = priceBreakdown(snapshot, primary, false, market);
   const tags = tagBreakdowns(snapshot, primary, settings, false);
   const values: Record<string, Value> = {
     name: deckLabel(deck), identity: colorIdentity ? colorIdentity.join(' · ') || 'Colorless' : null,
@@ -276,13 +281,13 @@ export function analyticsRow(deck: TrackedDeck, settings: TagSettings): Analytic
   return { id: deck.id, values, colorIdentity, syncStatus, curve: metrics.mana.withoutLands.curve, pricing: { pricedCopies, totalCopies, partial } };
 }
 
-export function favoriteRows(decks: TrackedDeck[], settings: TagSettings) {
+export function favoriteRows(decks: TrackedDeck[], settings: TagSettings, market: PriceMarket = 'tcgplayer') {
   const rows: AnalyticsRow[] = [];
   let manaTotal = 0;
   let manaKnown = 0;
   for (const deck of decks) {
     if (!deck.isFavorite) continue;
-    const row = analyticsRow(deck, settings);
+    const row = analyticsRow(deck, settings, market);
     rows.push(row);
     const mv = row.values.mvWithoutLands;
     if (typeof mv === 'number') {
@@ -326,8 +331,11 @@ export function favoriteCardIndex(decks: readonly TrackedDeck[]): FavoriteCardIn
       if (types.has('Land')) continue;
       const key = normalizePrintingName(card.name);
       const entry = byName.get(key);
-      if (!entry) byName.set(key, { name: card.name, deckIds: [deck.id] });
-      else if (entry.deckIds[entry.deckIds.length - 1] !== deck.id) entry.deckIds.push(deck.id);
+      if (!entry) byName.set(key, { name: card.name, deckIds: [deck.id], ...(card.thumbnailUrl ? { thumbnailUrl: card.thumbnailUrl } : {}) });
+      else {
+        if (!entry.thumbnailUrl && card.thumbnailUrl) entry.thumbnailUrl = card.thumbnailUrl;
+        if (entry.deckIds[entry.deckIds.length - 1] !== deck.id) entry.deckIds.push(deck.id);
+      }
     }
     if (complete) completeDeckIds.push(deck.id);
   }
@@ -346,12 +354,12 @@ export function sharedFavoriteCards(index: FavoriteCardIndex, rows: readonly Pic
   }
   const entries: SharedFavoriteCards['entries'] = [];
   if (ids.size >= 2) {
-    for (const { name, deckIds } of index.cards) {
+    for (const { name, thumbnailUrl, deckIds } of index.cards) {
       let deckCount = 0;
       for (const id of deckIds) {
         if (ids.has(id)) deckCount++;
       }
-      if (deckCount >= 2) entries.push({ name, deckCount });
+      if (deckCount >= 2) entries.push({ name, deckCount, ...(thumbnailUrl ? { thumbnailUrl } : {}) });
     }
     entries.sort((a, b) => b.deckCount - a.deckCount || a.name.localeCompare(b.name, 'en') ||
       (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));

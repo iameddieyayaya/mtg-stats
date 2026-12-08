@@ -1,13 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useState, useTransition } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
 import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, sharedFavoriteCards, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type FavoriteCardIndex, type MetricStats, type SharedFavoriteCards } from '../lib/analytics';
-import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
+import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PRICE_MARKETS, PROFILE, isScoredRole, profileUrl, type PriceMarket } from '../lib/types';
+import { setPriceMarket } from './actions';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
-type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; favoriteCards: FavoriteCardIndex; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
+type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; favoriteCards: FavoriteCardIndex; priceMarket: PriceMarket; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
 type Column = typeof COLUMNS[number];
 const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   id: column.id,
@@ -158,7 +159,13 @@ function FavoriteCards({ entries, completeDecks, sample }: SharedFavoriteCards &
     <p className="small muted">Nonlands found in at least two matching favorites. Each deck counts once.</p>
     {entries.length ? <table>
       <thead><tr><th scope="col">Card</th><th scope="col">Decks</th></tr></thead>
-      <tbody>{entries.map(({ name, deckCount }) => <tr key={name}><th scope="row">{name}</th><td>{deckCount} / {sample}</td></tr>)}</tbody>
+      <tbody>{entries.map(({ name, deckCount, thumbnailUrl }) => <tr key={name}>
+        <th scope="row"><div className="favorite-card-name">
+          <span className="favorite-card-thumb" aria-hidden="true">{thumbnailUrl && <img key={thumbnailUrl} src={thumbnailUrl} alt="" width={20} height={28} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; }} />}</span>
+          <span>{name}</span>
+        </div></th>
+        <td>{deckCount} / {sample}</td>
+      </tr>)}</tbody>
     </table> : <p className="small muted">No shared nonlands found in matching favorites.</p>}
     {completeDecks < sample && <p className="small muted">Complete card types in {completeDecks} of {sample} matching decks. Matches may be missing.</p>}
   </details>;
@@ -230,6 +237,7 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [columnIds, setColumnIds] = useState(defaultColumnIds);
+  const [changingPriceMarket, startPriceMarketChange] = useTransition();
   const model = useMemo(() => comparisonModel(data.rows, { filters, columnIds }), [data.rows, filters, columnIds]);
   const { rows, columns, summary, benchmark, priceCoverage, manaCoverage } = model;
   const favoriteCards = useMemo(() => sharedFavoriteCards(data.favoriteCards, rows), [data.favoriteCards, rows]);
@@ -282,6 +290,12 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
         </select></label>
         <label>Sync status<select value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}>
           <option value="">All statuses</option>{SYNC_STATUSES.map(status => <option key={status}>{status}</option>)}
+        </select></label>
+        <label>Price source<select value={data.priceMarket} disabled={changingPriceMarket} onChange={event => {
+          const value = event.target.value;
+          startPriceMarketChange(() => setPriceMarket(value));
+        }}>
+          {Object.entries(PRICE_MARKETS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select></label>
         {(filters.search || filters.color || filters.status) && <button type="button" className="button-secondary button-small" onClick={() => setFilters({ search: '', color: '', status: '' })}>Reset filters</button>}
       </section>

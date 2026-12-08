@@ -42,7 +42,7 @@ const favoritesSchema = pageSchema.extend({
   pinned: z.array(listingDeck).max(100),
 });
 const finishes: Record<string, Printing['finish']> = { nonFoil: 'nonfoil', foil: 'foil', etched: 'etched' };
-const tcgplayerPrices = z.object({ usd: z.unknown().optional(), usd_foil: z.unknown().optional() });
+const sourcePrices = z.object({ usd: z.unknown(), usd_foil: z.unknown(), ck: z.unknown(), ck_foil: z.unknown() }).partial();
 
 function moxfieldPriceCents(value: unknown): number | undefined {
   if (typeof value !== 'number' || value < 0) return undefined;
@@ -50,15 +50,25 @@ function moxfieldPriceCents(value: unknown): number | undefined {
   return Number.isSafeInteger(cents) && cents / 100 === value ? cents : undefined;
 }
 
-function moxfieldPriceUsd(card: Record<string, unknown>, finish: Printing['finish'], asOf: string): Card['priceUsd'] {
-  if (finish !== 'nonfoil' && finish !== 'foil') return undefined;
-  if (card.digital === true || (Array.isArray(card.games) && !card.games.includes('paper'))) return undefined;
-  const { data } = tcgplayerPrices.safeParse(card.prices);
-  const cents = moxfieldPriceCents(finish === 'foil' ? data?.usd_foil : data?.usd);
-  if (cents !== undefined) return { cents, asOf, vendor: MOXFIELD_PRICE_VENDOR };
+function moxfieldQuote(nonfoil: unknown, foil: unknown, finish: 'foil' | 'nonfoil', asOf: string): Card['cardKingdomPriceUsd'] {
+  const cents = moxfieldPriceCents(finish === 'foil' ? foil : nonfoil);
+  if (cents !== undefined) return { cents, asOf };
   if (finish !== 'foil') return undefined;
-  const fallback = moxfieldPriceCents(data?.usd);
-  return fallback === undefined ? undefined : { cents: fallback, asOf, vendor: MOXFIELD_PRICE_VENDOR, fallbackFinish: 'nonfoil' };
+  const fallback = moxfieldPriceCents(nonfoil);
+  return fallback === undefined ? undefined : { cents: fallback, asOf, fallbackFinish: 'nonfoil' };
+}
+
+function moxfieldPrices(card: Record<string, unknown>, finish: Printing['finish'], asOf: string): Pick<Card, 'priceUsd' | 'cardKingdomPriceUsd'> {
+  if (finish !== 'nonfoil' && finish !== 'foil') return {};
+  if (card.digital === true || (Array.isArray(card.games) && !card.games.includes('paper'))) return {};
+  const { data } = sourcePrices.safeParse(card.prices);
+  if (!data) return {};
+  const tcgplayer = moxfieldQuote(data.usd, data.usd_foil, finish, asOf);
+  const cardKingdom = moxfieldQuote(data.ck, data.ck_foil, finish, asOf);
+  return {
+    ...(tcgplayer ? { priceUsd: { ...tcgplayer, vendor: MOXFIELD_PRICE_VENDOR } } : {}),
+    ...(cardKingdom ? { cardKingdomPriceUsd: cardKingdom } : {}),
+  };
 }
 
 export function directMoxfieldProfile() {
@@ -146,13 +156,12 @@ export function normalizeMoxfieldDeck(raw: unknown, id: string, profile: string)
       const { name, set, cn } = entry.card;
       const labels = tagMap.success && Object.hasOwn(tagMap.data, name) ? tagMap.data[name] : [];
       const printing = set && cn ? { set, collector: cn, finish: entry.finish ? finishes[entry.finish] ?? null : null } : null;
-      const priceUsd = printing && (board === 'main' || board === 'commander') ? moxfieldPriceUsd(entry.card, printing.finish, priceAsOf) : undefined;
       cards.push({
         board, name, quantity: entry.quantity,
         printing,
         tags: tagMap.success ? [...new Set(labels)] : null,
         ...canonicalCardMetadata(entry.card, name),
-        ...(priceUsd === undefined ? {} : { priceUsd }),
+        ...(printing && (board === 'main' || board === 'commander') ? moxfieldPrices(entry.card, printing.finish, priceAsOf) : {}),
       });
     }
     if (copies !== source.count) throw new Error('Moxfield returned an incomplete deck board.');

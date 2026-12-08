@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { login, loginMode, logout, sessionRole } from '@/lib/auth';
 import { parseOwnerExport } from '@/lib/owner-export';
@@ -8,7 +9,13 @@ import { enrichCardMetadata } from '@/lib/card-metadata';
 import { saveScoringForm } from '@/lib/scoring-rules';
 import { favoriteDiscoveredDeck, importFavorites, isDeckId, parseDeckUrl, removeDeck, saveImport, saveMappings, saveProfile, saveSchedule, saveStrategy, setFavorite, setPaused, trackDeck } from '@/lib/store';
 import { runSync, type SyncResult } from '@/lib/sync';
-import { OTHER_TAG_COLUMNS, deckUrl, type Mappings } from '@/lib/types';
+import { OTHER_TAG_COLUMNS, PRICE_MARKET_COOKIE, deckUrl, priceMarketOf, type Mappings } from '@/lib/types';
+
+export async function setPriceMarket(value: string) {
+  (await cookies()).set(PRICE_MARKET_COOKIE, priceMarketOf(value), {
+    httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 365,
+  });
+}
 
 function field(form: FormData, name: string): string {
   const value = form.get(name);

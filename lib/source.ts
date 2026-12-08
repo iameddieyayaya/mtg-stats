@@ -1,12 +1,17 @@
 import { z } from 'zod';
 import { directMoxfieldProfile, moxfieldDeckUrl, moxfieldFavoritesUrl, moxfieldListingUrl, moxfieldMatchesProfile, normalizeMoxfieldDeck, normalizeMoxfieldFavorites, normalizeMoxfieldPage } from './moxfield';
 import { BOARDS, COLORS, MOXFIELD_PRICE_VENDORS, PROFILE, type DeckSummary, type Snapshot, type SourceStatus } from './types';
-import { printingRowKey } from './snapshot';
+import { isScryfallThumbnail, printingRowKey } from './snapshot';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_QUANTITY = 100_000;
 const text = z.string().trim().min(1).max(500);
 const board = z.enum(BOARDS);
+const unitPriceSchema = z.object({
+  cents: z.number().int().nonnegative(),
+  asOf: z.iso.datetime({ offset: true }),
+  fallbackFinish: z.literal('nonfoil').optional(),
+}).strict();
 const snapshotSchema = z.object({
   name: text,
   cards: z.array(z.object({
@@ -22,13 +27,10 @@ const snapshotSchema = z.object({
     manaCost: z.string().max(500).regex(/^(?:(?:\{[A-Z0-9+∞-]+(?:\/[A-Z0-9+-]+)*\})+(?: \/\/ (?:\{[A-Z0-9+∞-]+(?:\/[A-Z0-9+-]+)*\})+)*)?$/u).nullable().optional(),
     manaValue: z.number().finite().nonnegative().nullable().optional(),
     typeLine: text.nullable().optional(),
-    priceUsd: z.object({
-      cents: z.number().int().nonnegative(),
-      asOf: z.iso.datetime({ offset: true }),
-      vendor: z.enum(MOXFIELD_PRICE_VENDORS).optional(),
-      fallbackFinish: z.literal('nonfoil').optional(),
-    }).strict().optional(),
-  }).strict().refine(card => !card.priceUsd?.fallbackFinish || card.printing?.finish === 'foil')).min(1).max(20_000),
+    thumbnailUrl: z.string().refine(isScryfallThumbnail).optional(),
+    priceUsd: unitPriceSchema.extend({ vendor: z.enum(MOXFIELD_PRICE_VENDORS).optional() }).optional(),
+    cardKingdomPriceUsd: unitPriceSchema.optional(),
+  }).strict().refine(card => card.printing?.finish === 'foil' || (!card.priceUsd?.fallbackFinish && !card.cardKingdomPriceUsd?.fallbackFinish))).min(1).max(20_000),
   completeBoards: z.array(board).min(1).max(BOARDS.length),
   tagScope: z.enum(['deck', 'global', 'mixed', 'unknown']).nullable().default(null),
   colorIdentity: z.array(z.enum(COLORS)).max(COLORS.length).nullable(),
