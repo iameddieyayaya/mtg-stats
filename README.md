@@ -135,7 +135,7 @@ The profile URL returns an array of `{ "id": "<22-character deck ID>", "name": "
 
 ### Comparison scope
 
-Search (name or strategy), commander color identity, and sync status filter the favorite set. **Favorites overview** shows the combined deck price, the unweighted mean of known per-deck mana averages excluding lands, and median primary-deck land copies. The mana devotion pie shows the share of known mana symbols from decks with complete costs, not commander color identity. **Typical mana curve** shows the median copy count per mana-value bin, excluding lands, for matching decks with complete curves.
+Search (name or strategy), commander color identity, and sync status filter the favorite set. **Favorites overview** starts with the mana devotion pie (share of mana symbols from decks with complete costs, not commander color identity) and color leaders, followed by combined deck price, unweighted mean of known per-deck mana averages excluding lands, and median primary-deck land copies. Coverage notes appear when available values represent only part of the filtered set. **Typical mana curve** shows the median copy count per mana-value bin, excluding lands, for matching decks with complete curves.
 
 **Favorite cards** ranks nonlands found in at least two matching favorites, counting each deck once regardless of copies or printings. Missing card types or incomplete primary boards can hide matches. Deck selection, table sorting, and visible columns do not change the results.
 

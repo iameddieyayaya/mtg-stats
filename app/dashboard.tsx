@@ -77,16 +77,15 @@ function DeckMetric({ row, column }: { row: AnalyticsRow; column: Column }) {
 function ColorLeaders({ leaders }: { leaders: ColorLeaderGroup[] }) {
   return <section className="overview-leaders" aria-labelledby="leaders-title">
     <h3 id="leaders-title">Color leaders</h3>
-    <p className="small muted">Highest share of each color’s pips per deck, excluding colorless.</p>
+    <p className="small muted">Highest share of colored pips per deck</p>
     <dl>{leaders.map(({ color, decks }) => {
-      const name = COLOR_NAMES[color].toLowerCase();
       return <div key={color} className={`mana-${color.toLowerCase()}`}>
         <dt><span className="mana-symbol" aria-hidden="true">{color}</span><span className="sr-only">{COLOR_NAMES[color]}</span></dt>
         <dd>{decks.length === 0 ? <span className="muted">No qualifying deck</span> : <>
           {decks.length > 1 && <small className="muted">Tie</small>}
           <ul>{decks.map(({ id, name: deck, pips, coloredPips }) => <li key={id}>
             <Link prefetch={false} href={`/decks/${id}`}>{deck}</Link>{' · '}
-            <span className="leader-pips">{share.format(pips / coloredPips)} {name} · {integer.format(pips)} {name} {pips === 1 ? 'pip' : 'pips'}</span>
+            <span className="leader-pips">{share.format(pips / coloredPips)}</span>
           </li>)}</ul>
         </>}</dd>
       </div>;
@@ -111,27 +110,9 @@ const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, bench
   return <section className="panel favorites-overview" aria-labelledby="overview-title">
     <h2 id="overview-title">Favorites overview</h2>
     {rows.length === 0 ? <p className="muted">No matching decks to summarize.</p> : <div className="overview-layout">
-      <dl className="overview-metrics">
-        <div>
-          <dt>Combined deck price</dt>
-          <dd className="overview-value">{summary.price == null ? <Missing /> : displayValue('price', summary.price)}</dd>
-          <dd>{priceCoverage.pricedDecks} / {rows.length} decks priced · {integer.format(priceCoverage.pricedCopies)} / {priceCoverage.totalCopies == null ? 'unknown' : integer.format(priceCoverage.totalCopies)} copies priced</dd>
-          <dd>Shared cards count in each deck; not collection value.</dd>
-        </div>
-        <div>
-          <dt>Mean mana value</dt>
-          <dd className="overview-value">{summary.mvWithoutLands == null ? <Missing /> : displayValue('mvWithoutLands', summary.mvWithoutLands)}</dd>
-          <dd>Excluding lands · {manaCoverage.mvWithoutLands} / {rows.length} decks known</dd>
-        </div>
-        <div>
-          <dt>Median land copies</dt>
-          <dd className="overview-value">{land.median ?? <Missing />}</dd>
-          <dd>Primary deck · {land.known} / {rows.length} decks known</dd>
-        </div>
-      </dl>
       <section className="overview-devotion" aria-labelledby="devotion-title">
         <h3 id="devotion-title">Mana devotion</h3>
-        <p className="small muted">Share of known mana symbols · Not commander color identity</p>
+        <p className="small muted">Share of mana symbols</p>
         <div className="devotion-breakdown">
           {symbols > 0 && <div className="devotion-pie" aria-hidden="true" style={{ backgroundImage: `conic-gradient(${stops.join(', ')})` }} />}
           <dl className="devotion-legend" aria-label="Mana symbol counts and shares">
@@ -142,10 +123,31 @@ const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, bench
             </div>)}
           </dl>
         </div>
-        <p className="small muted">{known} / {rows.length} decks with complete mana costs · {known ? integer.format(symbols) : <Missing />} known symbols</p>
-        {symbols === 0 && <p className="small muted">{known ? 'No mana symbols in the decks with known costs.' : 'Mana symbols unavailable for these decks.'}</p>}
+        {symbols === 0
+          ? <p className="small muted">{known ? 'No mana symbols in decks with known costs.' : 'Mana symbols unavailable.'}</p>
+          : known < rows.length && <p className="small muted">{known} / {rows.length} decks with complete mana costs</p>}
       </section>
       <ColorLeaders leaders={leaders} />
+      <dl className="overview-metrics">
+        <div>
+          <dt>Combined deck price</dt>
+          <dd className="overview-value">{summary.price == null ? <Missing /> : displayValue('price', summary.price)}</dd>
+          {priceCoverage.partial && <dd>Partial · {priceCoverage.totalCopies == null
+            ? `${priceCoverage.pricedDecks} / ${rows.length} decks priced`
+            : `${integer.format(priceCoverage.pricedCopies)} / ${integer.format(priceCoverage.totalCopies)} copies priced`}</dd>}
+        </div>
+        <div>
+          <dt>Mean mana value</dt>
+          <dd className="overview-value">{summary.mvWithoutLands == null ? <Missing /> : displayValue('mvWithoutLands', summary.mvWithoutLands)}</dd>
+          <dd>Excludes lands{manaCoverage.mvWithoutLands > 0 && manaCoverage.mvWithoutLands < rows.length
+            ? ` · ${manaCoverage.mvWithoutLands} / ${rows.length} decks known` : ''}</dd>
+        </div>
+        <div>
+          <dt>Median land copies</dt>
+          <dd className="overview-value">{land.median ?? <Missing />}</dd>
+          {land.known > 0 && land.known < rows.length && <dd>{land.known} / {rows.length} decks known</dd>}
+        </div>
+      </dl>
     </div>}
   </section>;
 });
