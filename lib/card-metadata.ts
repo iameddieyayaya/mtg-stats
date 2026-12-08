@@ -89,16 +89,24 @@ async function lookup(identifiers: { set: string; collector_number: string }[], 
   return pending;
 }
 
-function selectedPrice(card: Card, result: RecordValue, asOf: string): Card['priceUsd'] {
-  const finish = card.printing?.finish;
-  if (!finish || !record(result.prices) || result.digital === true) return undefined;
-  if (Array.isArray(result.games) && !result.games.includes('paper')) return undefined;
-  const value = result.prices[finish === 'nonfoil' ? 'usd' : finish === 'foil' ? 'usd_foil' : 'usd_etched'];
+function scryfallPriceCents(value: unknown): number | undefined {
   // Decimal strings only, parsed directly into cents: no binary floating point rounding.
   if (typeof value !== 'string' || !/^\d+(?:\.\d{1,2})?$/.test(value)) return undefined;
   const [dollars, fraction = ''] = value.split('.');
   const cents = Number(dollars) * 100 + Number(fraction.padEnd(2, '0'));
-  return Number.isSafeInteger(cents) ? { cents, asOf } : undefined;
+  return Number.isSafeInteger(cents) ? cents : undefined;
+}
+
+function selectedPrice(card: Card, result: RecordValue, asOf: string): Card['priceUsd'] {
+  const finish = card.printing?.finish;
+  if (!finish || !record(result.prices) || result.digital === true) return undefined;
+  if (Array.isArray(result.games) && !result.games.includes('paper')) return undefined;
+  const cents = scryfallPriceCents(result.prices[finish === 'nonfoil' ? 'usd' : finish === 'foil' ? 'usd_foil' : 'usd_etched']);
+  if (cents !== undefined) return { cents, asOf };
+  // Keep the preferred vendor's fallback unless Scryfall has the exact foil quote.
+  if (finish !== 'foil' || card.priceUsd !== undefined) return undefined;
+  const fallback = scryfallPriceCents(result.prices.usd);
+  return fallback === undefined ? undefined : { cents: fallback, asOf, fallbackFinish: 'nonfoil' };
 }
 
 /** Server-side, best-effort enrichment; unavailable metadata never prevents an import. */
@@ -120,7 +128,8 @@ export async function enrichCardMetadata(snapshot: Snapshot, dependencies: Depen
     return { ...card, manaCost, typeLine, manaValue };
   });
   const primary = new Set(primaryCards({ ...snapshot, cards: withCached }) ?? []);
-  const needsPrice = (card: Card) => primary.has(card) && card.printing?.finish != null && card.priceUsd === undefined;
+  const needsPrice = (card: Card) => primary.has(card) && card.printing?.finish != null
+    && (card.priceUsd === undefined || card.priceUsd.fallbackFinish === 'nonfoil');
   const identifiers = new Map<string, { set: string; collector_number: string }>();
   for (const card of withCached) {
     if (completeMetadata(card) && !needsPrice(card)) continue;

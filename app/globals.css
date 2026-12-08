@@ -205,14 +205,20 @@ code, pre { font-family: var(--mono); }
 .metric-method { color: var(--muted); font-size: 12px; }
 .metric-method summary { width: fit-content; color: var(--ink); font-weight: 700; cursor: pointer; }
 .metric-method p { margin-top: 4px; }
-.typical-curve { padding: 9px 12px; }
-.typical-curve summary { width: fit-content; color: var(--ink); font-size: 14px; font-weight: 700; cursor: pointer; }
-.typical-curve p { margin-top: 5px; }
+.typical-curve, .favorite-cards { padding: 9px 12px; }
+:is(.typical-curve, .favorite-cards) summary { width: fit-content; color: var(--ink); font-size: 14px; font-weight: 700; cursor: pointer; }
+:is(.typical-curve, .favorite-cards) p { margin-top: 5px; }
 .typical-curve dl { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 560px; margin: 8px 0 0; }
 .typical-curve dl > div { padding: 4px 8px; border: 1px solid var(--line); border-inline-end: 0; }
 .typical-curve dl > div:last-child { border-inline-end: 1px solid var(--line); }
 .typical-curve dt { color: var(--muted); }
 .typical-curve dd { margin: 0; font: 700 13px/1.35 var(--mono); font-variant-numeric: tabular-nums; }
+.favorite-cards table { width: 100%; max-width: 560px; margin-top: 8px; table-layout: fixed; border-collapse: collapse; }
+.favorite-cards :is(th, td) { border-bottom: 1px solid var(--line); padding: 4px 8px; text-align: start; }
+.favorite-cards thead { color: var(--muted); }
+.favorite-cards th[scope='row'] { font-weight: 600; overflow-wrap: anywhere; }
+.favorite-cards tr > :last-child { width: 7em; text-align: end; }
+.favorite-cards td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .management-drawer { position: fixed; inset: 0 0 0 auto; width: min(456px, 100%); max-width: none; height: 100%; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; border-inline-start: 1px solid var(--line); background: var(--paper); color: var(--ink); box-shadow: -12px 0 48px #0006; }
 .management-drawer[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr); }

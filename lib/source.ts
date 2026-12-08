@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { directMoxfieldProfile, moxfieldDeckUrl, moxfieldFavoritesUrl, moxfieldListingUrl, moxfieldMatchesProfile, normalizeMoxfieldDeck, normalizeMoxfieldFavorites, normalizeMoxfieldPage } from './moxfield';
-import { BOARDS, COLORS, MOXFIELD_PRICE_VENDOR, PROFILE, type DeckSummary, type Snapshot, type SourceStatus } from './types';
+import { BOARDS, COLORS, MOXFIELD_PRICE_VENDORS, PROFILE, type DeckSummary, type Snapshot, type SourceStatus } from './types';
 import { printingRowKey } from './snapshot';
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -22,8 +22,13 @@ const snapshotSchema = z.object({
     manaCost: z.string().max(500).regex(/^(?:(?:\{[A-Z0-9+∞-]+(?:\/[A-Z0-9+-]+)*\})+(?: \/\/ (?:\{[A-Z0-9+∞-]+(?:\/[A-Z0-9+-]+)*\})+)*)?$/u).nullable().optional(),
     manaValue: z.number().finite().nonnegative().nullable().optional(),
     typeLine: text.nullable().optional(),
-    priceUsd: z.object({ cents: z.number().int().nonnegative(), asOf: z.iso.datetime({ offset: true }), vendor: z.literal(MOXFIELD_PRICE_VENDOR).optional() }).strict().optional(),
-  }).strict()).min(1).max(20_000),
+    priceUsd: z.object({
+      cents: z.number().int().nonnegative(),
+      asOf: z.iso.datetime({ offset: true }),
+      vendor: z.enum(MOXFIELD_PRICE_VENDORS).optional(),
+      fallbackFinish: z.literal('nonfoil').optional(),
+    }).strict().optional(),
+  }).strict().refine(card => !card.priceUsd?.fallbackFinish || card.printing?.finish === 'foil')).min(1).max(20_000),
   completeBoards: z.array(board).min(1).max(BOARDS.length),
   tagScope: z.enum(['deck', 'global', 'mixed', 'unknown']).nullable().default(null),
   colorIdentity: z.array(z.enum(COLORS)).max(COLORS.length).nullable(),

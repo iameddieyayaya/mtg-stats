@@ -42,17 +42,23 @@ const favoritesSchema = pageSchema.extend({
   pinned: z.array(listingDeck).max(100),
 });
 const finishes: Record<string, Printing['finish']> = { nonFoil: 'nonfoil', foil: 'foil', etched: 'etched' };
-const cardKingdomPrices = z.object({ ck: z.unknown().optional(), ck_foil: z.unknown().optional() });
+const tcgplayerPrices = z.object({ usd: z.unknown().optional(), usd_foil: z.unknown().optional() });
+
+function moxfieldPriceCents(value: unknown): number | undefined {
+  if (typeof value !== 'number' || value < 0) return undefined;
+  const cents = Math.round(value * 100);
+  return Number.isSafeInteger(cents) && cents / 100 === value ? cents : undefined;
+}
 
 function moxfieldPriceUsd(card: Record<string, unknown>, finish: Printing['finish'], asOf: string): Card['priceUsd'] {
   if (finish !== 'nonfoil' && finish !== 'foil') return undefined;
   if (card.digital === true || (Array.isArray(card.games) && !card.games.includes('paper'))) return undefined;
-  const { data } = cardKingdomPrices.safeParse(card.prices);
-  const value = finish === 'foil' ? data?.ck_foil : data?.ck;
-  if (typeof value !== 'number' || value < 0) return undefined;
-  const cents = Math.round(value * 100);
-  if (!Number.isSafeInteger(cents) || cents / 100 !== value) return undefined;
-  return { cents, asOf, vendor: MOXFIELD_PRICE_VENDOR };
+  const { data } = tcgplayerPrices.safeParse(card.prices);
+  const cents = moxfieldPriceCents(finish === 'foil' ? data?.usd_foil : data?.usd);
+  if (cents !== undefined) return { cents, asOf, vendor: MOXFIELD_PRICE_VENDOR };
+  if (finish !== 'foil') return undefined;
+  const fallback = moxfieldPriceCents(data?.usd);
+  return fallback === undefined ? undefined : { cents: fallback, asOf, vendor: MOXFIELD_PRICE_VENDOR, fallbackFinish: 'nonfoil' };
 }
 
 export function directMoxfieldProfile() {

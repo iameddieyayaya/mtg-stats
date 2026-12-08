@@ -1,5 +1,5 @@
 import { BOARD_NAMES, BOARDS, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
-import { primaryCards } from './snapshot';
+import { normalizePrintingName, primaryCards } from './snapshot';
 
 type Value = string | number | null;
 type Column = { id: string; label: string; group: 'Deck Info' | 'Devotion' | 'Card Types' | 'Moxfield Tags'; numeric?: boolean; aggregate?: 'sum' | 'mean' | 'median'; optional?: boolean };
@@ -8,6 +8,8 @@ type SyncStatus = typeof SYNC_STATUSES[number];
 type PriceCoverage = { pricedCopies: number; totalCopies: number | null; partial: boolean };
 type PriceContributor = { card: Card; unitCents: number; totalCents: number; source: string };
 export type AnalyticsRow = { id: string; values: Record<string, Value>; colorIdentity: ManaColor[] | null; syncStatus: SyncStatus; curve: number[] | null; pricing: PriceCoverage };
+export type FavoriteCardIndex = { cards: { name: string; deckIds: string[] }[]; completeDeckIds: string[] };
+export type SharedFavoriteCards = { entries: { name: string; deckCount: number }[]; completeDecks: number };
 export const CURVE_BINS = ['0', '1', '2', '3', '4', '5', '6', '7+'] as const;
 export type MetricStats = { known: number; min: number | null; max: number | null; median: number | null };
 
@@ -302,6 +304,59 @@ export function favoriteRows(decks: TrackedDeck[], settings: TagSettings) {
     }
   }
   return rows;
+}
+
+export function favoriteCardIndex(decks: readonly TrackedDeck[]): FavoriteCardIndex {
+  const byName = new Map<string, FavoriteCardIndex['cards'][number]>();
+  const completeDeckIds: string[] = [];
+  const seenDeckIds = new Set<string>();
+  for (const deck of decks) {
+    if (!deck.isFavorite || seenDeckIds.has(deck.id)) continue;
+    seenDeckIds.add(deck.id);
+    const snapshot = activeSnapshot(deck);
+    const cards = snapshot && primaryCards(snapshot);
+    if (!cards) continue;
+    let complete = true;
+    for (const card of cards) {
+      const types = cardTypes(card.typeLine);
+      if (!types) {
+        complete = false;
+        continue;
+      }
+      if (types.has('Land')) continue;
+      const key = normalizePrintingName(card.name);
+      const entry = byName.get(key);
+      if (!entry) byName.set(key, { name: card.name, deckIds: [deck.id] });
+      else if (entry.deckIds[entry.deckIds.length - 1] !== deck.id) entry.deckIds.push(deck.id);
+    }
+    if (complete) completeDeckIds.push(deck.id);
+  }
+  const cards: FavoriteCardIndex['cards'] = [];
+  for (const entry of byName.values()) {
+    if (entry.deckIds.length >= 2) cards.push(entry);
+  }
+  return { cards, completeDeckIds };
+}
+
+export function sharedFavoriteCards(index: FavoriteCardIndex, rows: readonly Pick<AnalyticsRow, 'id'>[]): SharedFavoriteCards {
+  const ids = new Set(rows.map(row => row.id));
+  let completeDecks = 0;
+  for (const id of index.completeDeckIds) {
+    if (ids.has(id)) completeDecks++;
+  }
+  const entries: SharedFavoriteCards['entries'] = [];
+  if (ids.size >= 2) {
+    for (const { name, deckIds } of index.cards) {
+      let deckCount = 0;
+      for (const id of deckIds) {
+        if (ids.has(id)) deckCount++;
+      }
+      if (deckCount >= 2) entries.push({ name, deckCount });
+    }
+    entries.sort((a, b) => b.deckCount - a.deckCount || a.name.localeCompare(b.name, 'en') ||
+      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+  return { entries, completeDecks };
 }
 
 const comparisonFilterKeys = ['search', 'color', 'status'] as const;

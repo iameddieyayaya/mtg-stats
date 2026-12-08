@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { priceDetails } from '../lib/analytics';
 import { enrichCardMetadata } from '../lib/card-metadata';
 import { fetchDeck, fetchProfile, SourceError, sourceStatus } from '../lib/source';
 
@@ -66,39 +67,63 @@ test('authorized direct snapshots use actual card names, retain all board quanti
   }
 });
 
-test('direct decks prefer Moxfield Card Kingdom prices without substituting finishes or overwriting quotes', async t => {
+test('direct decks prefer TCGplayer but use exact foil quotes before nonfoil fallbacks', async t => {
   enableDirect();
   const foil = row('Foil fixture', 1, 'Creature', '{G}');
   const unquoted = row('Unquoted fixture', 2, 'Instant', '{U}');
   const etched = row('Etched fixture', 3, 'Creature', '{U}');
-  const board = { count: 6, cards: {
-    foil: { ...foil, finish: 'foil', card: { ...foil.card, cmc: 1, prices: { ck: 7.31, ck_foil: 11.99, ck_buy_foil: 4 } } },
-    unquoted: { ...unquoted, card: { ...unquoted.card, cmc: 1, prices: { ck: 1.001, ck_foil: 5 } } },
-    etched: { ...etched, finish: 'etched', card: { ...etched.card, cmc: 1, prices: { ck_foil: 10 } } },
-  } };
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...payload, boards: { mainboard: board, commanders: payload.boards.commanders } }));
+  const nonfoil = row('Nonfoil fixture', 4, 'Sorcery', '{R}');
+  const free = row('Zero quote fixture', 1, 'Artifact', '{1}');
+  const commander = row('Commander fixture', 1, 'Legendary Creature', '{G}');
+  const sideboard = row('Sideboard fixture', 5, 'Instant', '{U}');
+  const fallback = row('Foil fallback fixture', 2, 'Creature', '{G}');
+  const exactFallback = row('Foil lookup fixture', 1, 'Creature', '{G}');
+  const boards = {
+    mainboard: { count: 14, cards: {
+      foil: { ...foil, finish: 'foil', card: { ...foil.card, cmc: 1, prices: { ck: 7.31, ck_foil: 11.99, usd: 'invalid', usd_foil: 8.75 } } },
+      unquoted: { ...unquoted, card: { ...unquoted.card, cmc: 1, prices: { ck: 1.01, usd: 1.001, usd_foil: 5 } } },
+      etched: { ...etched, finish: 'etched', card: { ...etched.card, cmc: 1, prices: { usd: 6, usd_foil: 10 } } },
+      nonfoil: { ...nonfoil, card: { ...nonfoil.card, cmc: 1, prices: { ck: 9, usd: 2.49, usd_foil: 7 } } },
+      free: { ...free, card: { ...free.card, cmc: 1, prices: { ck: 4, usd: 0 } } },
+      fallback: { ...fallback, finish: 'foil', card: { ...fallback.card, cn: '6', cmc: 1, prices: { usd: 7.31 } } },
+      exactFallback: { ...exactFallback, finish: 'foil', card: { ...exactFallback.card, cn: '7', cmc: 1, prices: { usd: 4.15, usd_foil: null } } },
+    } },
+    commanders: { count: 1, cards: { commander: { ...commander, card: { ...commander.card, cmc: 1, prices: { usd: 4.25 } } } } },
+    sideboard: { count: 5, cards: { sideboard: { ...sideboard, card: { ...sideboard.card, cmc: 1, prices: { usd: 100 } } } } },
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...payload, boards }));
   const snapshot = await fetchDeck(id);
   const quote = snapshot.cards[0].priceUsd;
-  assert.equal(quote?.cents, 1199);
-  assert.equal(quote?.vendor, 'Moxfield (Card Kingdom)');
+  assert.equal(quote?.cents, 875);
+  assert.equal(quote?.vendor, 'Moxfield (TCGplayer)');
   assert.ok(quote && Number.isFinite(Date.parse(quote.asOf)));
-  assert.deepEqual(snapshot.cards.slice(1).map(card => card.priceUsd), [undefined, undefined]);
+  assert.deepEqual(snapshot.cards.map(card => card.priceUsd?.cents), [875, undefined, undefined, 249, 0, 731, 415, 425, undefined]);
+  const direct = priceDetails(snapshot);
+  assert.deepEqual([direct.cents, direct.pricedCopies, direct.totalCopies, direct.source], [4173, 10, 15, 'Moxfield (TCGplayer)']);
   const enriched = await enrichCardMetadata(snapshot, {
     now: () => new Date('2026-12-06T00:00:00.000Z'),
     wait: async () => {},
     fetch: async (_, init) => {
       assert.deepEqual(JSON.parse(String(init?.body)).identifiers, [
         { set: 'tst', collector_number: '2' }, { set: 'tst', collector_number: '3' },
+        { set: 'tst', collector_number: '6' }, { set: 'tst', collector_number: '7' },
       ]);
       return Response.json({ object: 'list', data: [
         { object: 'card', name: 'Unquoted fixture', set: 'tst', collector_number: '2', prices: { usd: '3.40', usd_foil: '50.00' } },
-        { object: 'card', name: 'Etched fixture', set: 'tst', collector_number: '3', prices: { usd_foil: '50.00' } },
+        { object: 'card', name: 'Etched fixture', set: 'tst', collector_number: '3', prices: { usd: '6.00', usd_foil: '50.00' } },
+        { object: 'card', name: 'Foil fallback fixture', set: 'tst', collector_number: '6', prices: { usd: '9.99', usd_foil: null } },
+        { object: 'card', name: 'Foil lookup fixture', set: 'tst', collector_number: '7', prices: { usd: '4.15', usd_foil: '5.25' } },
       ] });
     },
   });
   assert.equal(enriched.cards[0].priceUsd, quote);
   assert.equal(enriched.cards[1].priceUsd?.cents, 340);
   assert.equal(enriched.cards[2].priceUsd, undefined);
+  assert.equal(enriched.cards[5].printing?.finish, 'foil');
+  assert.deepEqual(enriched.cards[5].priceUsd, { cents: 731, asOf: quote?.asOf, vendor: 'Moxfield (TCGplayer)', fallbackFinish: 'nonfoil' });
+  assert.deepEqual(enriched.cards[6].priceUsd, { cents: 525, asOf: '2026-12-06T00:00:00.000Z' });
+  const combined = priceDetails(enriched);
+  assert.deepEqual([combined.cents, combined.pricedCopies, combined.totalCopies, combined.source], [4963, 12, 15, 'Mixed sources']);
 });
 
 test('direct discovery walks every author page through the throttle and honors 429 responses', async t => {
@@ -128,19 +153,28 @@ test('direct discovery walks every author page through the throttle and honors 4
   } finally { mock.mock.restore(); }
 });
 
-test('normalized approved prices retain legacy payloads and validate explicit primary basis and ISO timestamps', async t => {
+test('approved prices retain legacy quotes and validate fallback finish, primary basis and timestamps', async t => {
   const previousUrl = process.env.MOXFIELD_APPROVED_DECK_URL;
   process.env.MOXFIELD_APPROVED_DECK_URL = 'https://approved.example/decks/{id}';
   const legacy = { amount: 12.5, currency: 'USD', vendor: 'Approved vendor' };
+  const legacyQuote = { cents: 1250, asOf: '2026-11-27T12:00:00.000Z', vendor: 'Moxfield (Card Kingdom)' };
   let price: unknown = legacy;
+  let finish = 'nonfoil';
+  let priceUsd: unknown = legacyQuote;
   const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({
     name: 'Approved fixture',
-    cards: [{ board: 'main', name: 'Forest', quantity: 1, printing: null, tags: [] }],
+    cards: [{ board: 'main', name: 'Forest', quantity: 1, printing: { set: 'tst', collector: '1', finish }, tags: [], priceUsd }],
     completeBoards: ['main', 'commander'], tagScope: 'deck', colorIdentity: null,
     price, averageManaValue: null, strategy: null,
   }));
   try {
-    assert.deepEqual((await fetchDeck(id)).price, legacy);
+    const snapshot = await fetchDeck(id);
+    assert.deepEqual(snapshot.price, legacy);
+    assert.deepEqual(snapshot.cards[0].priceUsd, legacyQuote);
+    priceUsd = { ...legacyQuote, vendor: 'Moxfield (TCGplayer)', fallbackFinish: 'nonfoil' };
+    await assert.rejects(fetchDeck(id), /required snapshot format/);
+    finish = 'foil';
+    assert.deepEqual((await fetchDeck(id)).cards[0].priceUsd, priceUsd);
     price = { ...legacy, basis: 'primary-selected-printings', asOf: '2026-11-27T12:00:00.000Z' };
     assert.deepEqual((await fetchDeck(id)).price, price);
     for (const invalid of [

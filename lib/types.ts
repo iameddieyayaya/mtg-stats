@@ -43,7 +43,8 @@ export const DEFAULT_MAPPINGS: Mappings = {
 export type TagScope = 'deck' | 'global' | 'mixed' | 'unknown';
 
 export type Printing = { set: string; collector: string; finish: 'nonfoil' | 'foil' | 'etched' | null };
-export const MOXFIELD_PRICE_VENDOR = 'Moxfield (Card Kingdom)';
+export const MOXFIELD_PRICE_VENDOR = 'Moxfield (TCGplayer)';
+export const MOXFIELD_PRICE_VENDORS = [MOXFIELD_PRICE_VENDOR, 'Moxfield (Card Kingdom)'] as const;
 export type Card = {
   board: Board;
   name: string;
@@ -54,8 +55,8 @@ export type Card = {
   manaCost?: string | null;
   manaValue?: number | null;
   typeLine?: string | null;
-  // USD quote for this exact printing and finish. Legacy quotes without a vendor are from Scryfall.
-  priceUsd?: { cents: number; asOf: string; vendor?: typeof MOXFIELD_PRICE_VENDOR };
+  // USD quote for this printing. A nonfoil fallback can price a foil copy. An unlabeled vendor is Scryfall.
+  priceUsd?: { cents: number; asOf: string; vendor?: (typeof MOXFIELD_PRICE_VENDORS)[number]; fallbackFinish?: 'nonfoil' };
 };
 export type Snapshot = {
   name: string;

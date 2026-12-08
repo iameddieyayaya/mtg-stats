@@ -3,11 +3,11 @@
 import Link from 'next/link';
 import { memo, useMemo, useState } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type MetricStats } from '../lib/analytics';
+import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, sharedFavoriteCards, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type FavoriteCardIndex, type MetricStats, type SharedFavoriteCards } from '../lib/analytics';
 import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PROFILE, isScoredRole, profileUrl } from '../lib/types';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
-type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
+type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; favoriteCards: FavoriteCardIndex; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
 type Column = typeof COLUMNS[number];
 const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   id: column.id,
@@ -150,6 +150,18 @@ const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, bench
   </section>;
 });
 
+function FavoriteCards({ entries, completeDecks, sample }: SharedFavoriteCards & { sample: number }) {
+  return <details className="panel favorite-cards">
+    <summary>Favorite cards <span className="count-badge" aria-live="polite">{entries.length}</span></summary>
+    <p className="small muted">Nonlands found in at least two matching favorites. Each deck counts once.</p>
+    {entries.length ? <table>
+      <thead><tr><th scope="col">Card</th><th scope="col">Decks</th></tr></thead>
+      <tbody>{entries.map(({ name, deckCount }) => <tr key={name}><th scope="row">{name}</th><td>{deckCount} / {sample}</td></tr>)}</tbody>
+    </table> : <p className="small muted">No shared nonlands found in matching favorites.</p>}
+    {completeDecks < sample && <p className="small muted">Complete card types in {completeDecks} of {sample} matching decks. Matches may be missing.</p>}
+  </details>;
+}
+
 function TypicalManaCurve({ curve, sample }: ComparisonModel['benchmark']) {
   const { known } = curve[0];
   return <details className="panel typical-curve">
@@ -218,6 +230,7 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
   const [columnIds, setColumnIds] = useState(defaultColumnIds);
   const model = useMemo(() => comparisonModel(data.rows, { filters, columnIds }), [data.rows, filters, columnIds]);
   const { rows, columns, summary, benchmark, priceCoverage, manaCoverage } = model;
+  const favoriteCards = useMemo(() => sharedFavoriteCards(data.favoriteCards, rows), [data.favoriteCards, rows]);
   const csvHref = useMemo(() => model.exportHref(), [model]);
   const metrics = columns.slice(1);
   const grouped = groups.map(group => ({ group, span: metrics.filter(column => column.group === group).length })).filter(({ span }) => span > 0);
@@ -331,6 +344,7 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
         {rows.length > 0 && <MedianLegend columns={medianColumns} metrics={benchmark.metrics} sample={benchmark.sample} />}
       </section>
       {selected.length > 0 && <SelectedComparison selected={selected} roles={roles} benchmark={benchmark} clear={() => setSelectedIds([])} />}
+      <FavoriteCards {...favoriteCards} sample={rows.length} />
       {rows.length > 0 && <TypicalManaCurve {...benchmark} />}
       <details className="metric-method"><summary>How the numbers work</summary><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></details>
     </main>

@@ -41,6 +41,7 @@ export default async function Detail({ params, searchParams }: { params: Promise
   const curve = selectedMana.curve;
   const peak = curve ? Math.max(1, ...curve) : 1;
   const pricing = priceDetails(snapshot);
+  const fallbackCopies = pricing.contributors.reduce((count, { card }) => count + (card.priceUsd?.fallbackFinish === 'nonfoil' ? card.quantity : 0), 0);
   const tags = tagDetails(deck, settings);
   const selectedScore = isScoredRole(flash.score) ? flash.score : null;
   const selectedCount = TAG_COLUMNS.find(column => !isScoredRole(column) && column === flash.tag);
@@ -79,13 +80,14 @@ export default async function Detail({ params, searchParams }: { params: Promise
         <h2 id="price-title">Deck price · USD{pricing.partial ? ' · partial' : ''}</h2>
         <p className={styles.priceTotal}>{priceText(pricing.cents)}</p>
         <p>{pricing.pricedCopies} of {pricing.totalCopies ?? 'unknown'} primary copies priced. {pricing.partial ? 'Partial: unpriced copies are not treated as free.' : pricing.cents === null ? 'A verified USD price is unavailable.' : pricing.reported ? 'Provider-reported primary-deck total.' : 'Complete primary-deck price coverage.'}</p>
+        {fallbackCopies > 0 && <p>{fallbackCopies} foil {fallbackCopies === 1 ? 'copy uses' : 'copies use'} a nonfoil price.</p>}
         <p>Provider: {pricing.source ?? 'Unavailable'} · Price as of: {pricing.asOf ? `${date.format(new Date(pricing.asOf))} UTC` : 'Unavailable'}</p>
-        <p>Quotes use the selected printing and finish. Direct Moxfield sync prefers Card Kingdom; Scryfall fills in missing USD quotes for the same finish when available. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
+        <p>Direct Moxfield sync prefers TCGplayer Market prices, then Scryfall for the same printing and finish. If a foil price is unavailable, the same printing’s nonfoil price is used and labeled below. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
         {pricing.contributors.length ? <div className={styles.scroller} role="region" aria-label="Saved price contributors" tabIndex={0}>
           <table><thead><tr><th scope="col">Card / board</th><th scope="col">Printing / finish</th><th scope="col">Source</th><th scope="col">Unit USD × copies</th><th scope="col">Total USD</th></tr></thead>
             <tbody>{pricing.contributors.map(({ card, unitCents, totalCents, source }, index) => <tr key={`${card.board}:${card.name}:${index}`}>
               <td>{card.name}<small className={styles.boardLabel}>{BOARD_NAMES[card.board]}</small></td>
-              <td><Printing card={card} /></td><td>{source}</td><td>{priceText(unitCents)} × {card.quantity}</td><td>{priceText(totalCents)}</td>
+              <td><Printing card={card} /></td><td>{source}{card.priceUsd?.fallbackFinish === 'nonfoil' && <small className={styles.boardLabel}>Nonfoil fallback</small>}</td><td>{priceText(unitCents)} × {card.quantity}</td><td>{priceText(totalCents)}</td>
             </tr>)}</tbody>
           </table>
         </div> : <p>{pricing.reported ? 'The provider reported a deck total; per-card price contributions are unavailable.' : 'No priced card contributions are available in this saved snapshot.'}</p>}

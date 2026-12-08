@@ -168,12 +168,13 @@ test('complete primary printings receive exact finish USD quotes independently o
   assert.equal(await enrichCardMetadata(output, { fetch: async () => assert.fail('backfill must skip already priced rows') }), output);
 });
 
-test('missing selected finish never falls back, and metadata and price availability remain independent', async () => {
+test('a missing foil quote uses nonfoil for the same printing, but etched and unknown finishes do not', async () => {
   const cards = [
     card('Foil missing', '1', { printing: { set: 'TST', collector: '1', finish: 'foil' } }),
     card('Quote only', '2', { printing: { set: 'TST', collector: '2', finish: 'etched' } }),
     card('Zero', '3', { printing: { set: 'TST', collector: '3', finish: 'nonfoil' } }),
     card('Unknown finish', '4'),
+    card('Etched missing', '5', { printing: { set: 'TST', collector: '5', finish: 'etched' } }),
   ];
   const input = { ...snapshot(cards), completeBoards: ['main', 'commander'] as Snapshot['completeBoards'] };
   const asOf = '2026-11-27T01:00:00.000Z';
@@ -184,14 +185,16 @@ test('missing selected finish never falls back, and metadata and price availabil
       remote('Quote only', '2', { prices: { usd_etched: '0.29' } }),
       remote('Zero', '3', { prices: { usd: '0.00' } }),
       remote('Unknown finish', '4', { prices: { usd: '1.00' } }),
+      remote('Etched missing', '5', { prices: { usd: '5.00', usd_foil: '9.00' } }),
     ] }),
   });
-  assert.equal(output.cards[0].priceUsd, undefined);
+  assert.deepEqual(output.cards[0].priceUsd, { cents: 1000, asOf, fallbackFinish: 'nonfoil' });
   assert.equal(output.cards[0].manaValue, 2);
   assert.deepEqual(output.cards[1].priceUsd, { cents: 29, asOf });
   assert.equal(output.cards[1].manaValue, undefined);
   assert.deepEqual(output.cards[2].priceUsd, { cents: 0, asOf });
   assert.equal(output.cards[3].priceUsd, undefined);
+  assert.equal(output.cards[4].priceUsd, undefined);
 });
 
 test('quotes require exact set, collector and normalized name, valid cents and physical availability', async () => {

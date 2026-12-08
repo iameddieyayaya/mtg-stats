@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { favoriteRows } from '@/lib/analytics';
+import { favoriteCardIndex, favoriteRows } from '@/lib/analytics';
 import { loginConfigured, loginMode, sessionRole } from '@/lib/auth';
 import { getSettings, listTracked } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
@@ -36,7 +36,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Fla
   const [decks, { settings, discovery }] = await Promise.all([listTracked(), getSettings()]);
   const source = sourceStatus(settings.profile);
   const rows = favoriteRows(decks, settings);
+  const favoriteCards = favoriteCardIndex(decks);
   const roster = owner ? decks.map(deck => ({ id: deck.id, isFavorite: deck.isFavorite, paused: deck.paused, importedAt: deck.importedAt, lastSuccess: deck.lastSuccess, lastError: deck.lastError, name: deckLabel(deck) })) : [];
   const account = role ? 'sign-out' : configured ? 'sign-in' : null;
-  return <Dashboard data={{ decks: roster, rows, settings, discovery: owner ? discovery : null, source }} account={account} notice={flash.notice} error={flash.error} />;
+  return <Dashboard data={{ decks: roster, rows, favoriteCards, settings, discovery: owner ? discovery : null, source }} account={account} notice={flash.notice} error={flash.error} />;
 }

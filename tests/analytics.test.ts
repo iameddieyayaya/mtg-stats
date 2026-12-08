@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { NextRequest } from 'next/server';
 import pg from 'pg';
 import { GET as exportEndpoint } from '../app/api/export/route';
-import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, colorLeaders, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, summarize, tagDetails } from '../lib/analytics';
+import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, colorLeaders, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteCardIndex, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, sharedFavoriteCards, summarize, tagDetails } from '../lib/analytics';
 import { comparisonCsv } from '../lib/comparison-csv';
 import { parseOwnerExport } from '../lib/owner-export';
 import { db } from '../lib/store';
@@ -91,6 +91,49 @@ function metricCard(name: string, quantity: number, manaCost: string | null, typ
 function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'] = ['main', 'commander']): Snapshot {
   return { name: 'Metadata fixture', cards, completeBoards, tagScope: null, colorIdentity: ['R'], price: null, averageManaValue: null, strategy: null };
 }
+
+test('favorite cards rank shared primary nonlands once per matching favorite and report type coverage', () => {
+  const sharedName = 'Wanderer’s Call // Echo';
+  const card = (name: string, type = 'Instant') => metricCard(name, 1, null, type);
+  const shared = {
+    ...metricCard(sharedName, 3, null, 'Instant // Sorcery'),
+    printing: { set: 'tst', collector: '1', finish: 'nonfoil' } as const,
+  };
+  const alpha = card('Alpha charm');
+  const beta = card('Beta charm');
+  const solo = { ...shared, name: 'Solo spell' };
+  const lands = [card('Forest', 'Basic Land — Forest'), card('Tree of Tales', 'Artifact Land'), card('Spell // Field', 'Instant // Land')];
+  const uncertain = card('Uncertain spell');
+  const stale = card('Stale spell');
+  const a = { ...tracked({ ...metricSnapshot([
+    shared, { ...shared, quantity: 2, printing: { set: 'other', collector: '8', finish: 'foil' } },
+    beta, alpha, solo, ...lands, uncertain, stale, card('Sideboard spell'),
+  ]), name: 'Pair A' }), id: 'a' };
+  const b = { ...tracked(metricSnapshot([stale]), { ...metricSnapshot([
+    { ...shared, name: "wanderer's CALL/echo", quantity: 1, board: 'commander' },
+    beta, alpha, ...lands, { ...uncertain, typeLine: 'Unknown' }, { ...card('Sideboard spell'), board: 'sideboard' },
+  ]), name: 'Pair B' }), id: 'b', paused: true };
+  const c = { ...tracked({ ...metricSnapshot([{ ...shared, board: 'decklist' }], ['decklist']), name: 'Combined' }), id: 'c' };
+  const decks = [
+    a, b, c,
+    { ...tracked(metricSnapshot([solo], ['main'])), id: 'incomplete' },
+    { ...tracked(null), id: 'absent' },
+    { ...tracked(metricSnapshot([solo])), id: 'nonfavorite', isFavorite: false },
+  ];
+  const index = favoriteCardIndex(decks);
+  const favorites = favoriteRows(decks, scoringSettings);
+  assert.deepEqual(sharedFavoriteCards(index, favorites), {
+    entries: [{ name: sharedName, deckCount: 3 }, { name: 'Alpha charm', deckCount: 2 }, { name: 'Beta charm', deckCount: 2 }],
+    completeDecks: 2,
+  });
+  const matching = (search: string) => comparisonModel(favorites, { filters: { search } }).rows;
+  assert.deepEqual(sharedFavoriteCards(index, matching('Pair')), {
+    entries: [{ name: 'Alpha charm', deckCount: 2 }, { name: 'Beta charm', deckCount: 2 }, { name: sharedName, deckCount: 2 }],
+    completeDecks: 1,
+  });
+  assert.deepEqual(sharedFavoriteCards(index, matching('Combined')), { entries: [], completeDecks: 1 });
+  assert.deepEqual(sharedFavoriteCards(index, matching('No matches')), { entries: [], completeDecks: 0 });
+});
 
 const cardTypeIds = ['typeCreature', 'typeSorcery', 'typeInstant', 'typeArtifact', 'typeEnchantment', 'typeLand'];
 
