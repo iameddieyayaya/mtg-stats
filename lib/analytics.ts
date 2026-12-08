@@ -22,9 +22,10 @@ export const COLUMNS: Column[] = [
   { id: 'price', label: 'Deck Price (USD)', group: 'Deck Info', numeric: true, aggregate: 'sum' },
   { id: 'mvWithoutLands', label: 'Avg. Mana Value (Without Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean' },
   { id: 'mvWithLands', label: 'Avg. Mana Value (With Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean', optional: true },
+  { id: 'power', label: 'Estimated Power', group: 'Deck Info', numeric: true, aggregate: 'median' },
   { id: 'strategy', label: 'Strategy', group: 'Deck Info', optional: true },
   ...BOARDS.filter(board => board !== 'decklist').map(id => ({ id, label: BOARD_NAMES[id], group: 'Deck Info' as const, numeric: true, aggregate: 'median' as const, optional: true })),
-  ...['Rank', 'Total', 'Uniqueness'].map(label => ({ id: label.toLowerCase(), label, group: 'Deck Info' as const, numeric: true, optional: true })),
+  ...['Rank', 'Uniqueness'].map(label => ({ id: label.toLowerCase(), label, group: 'Deck Info' as const, numeric: true, optional: true })),
   ...Object.entries(comparisonTypes).map(([type, label]) => ({ id: `type${type}`, label, group: 'Card Types' as const, numeric: true, aggregate: 'median' as const })),
   ...TAG_COLUMNS.map(id => ({ id, label: isScoredRole(id) ? SCORE_LABELS[id] : id, group: 'Moxfield Tags' as const, numeric: true, aggregate: 'median' as const, optional: !isScoredRole(id) && !COUNT_ROLES.some(role => role === id) })),
   ...DEVOTION_COLORS.map(color => ({ id: `devotion${color}`, label: `${color} Devotion`, group: 'Devotion' as const, numeric: true, aggregate: 'median' as const, optional: true })),
@@ -261,7 +262,7 @@ export function analyticsRow(deck: TrackedDeck, settings: TagSettings): Analytic
     mvWithLands: metrics.mana.withLands.average,
     mvWithoutLands: metrics.mana.withoutLands.average,
     deckCopies: metrics.mana.withLands.copies,
-    total: null, uniqueness: null,
+    power: null, uniqueness: null,
     ...metrics.values,
   };
   for (const board of BOARDS) {
@@ -274,7 +275,33 @@ export function analyticsRow(deck: TrackedDeck, settings: TagSettings): Analytic
 }
 
 export function favoriteRows(decks: TrackedDeck[], settings: TagSettings) {
-  return decks.filter(deck => deck.isFavorite).map(deck => analyticsRow(deck, settings));
+  const rows: AnalyticsRow[] = [];
+  let manaTotal = 0;
+  let manaKnown = 0;
+  for (const deck of decks) {
+    if (!deck.isFavorite) continue;
+    const row = analyticsRow(deck, settings);
+    rows.push(row);
+    const mv = row.values.mvWithoutLands;
+    if (typeof mv === 'number') {
+      manaTotal += mv;
+      manaKnown++;
+    }
+  }
+  if (!manaKnown) return rows;
+  // F$10 is fixed to the full Favorites roster, even when the table is filtered.
+  const favoriteMeanMv = manaTotal / manaKnown;
+  for (const { values } of rows) {
+    const { 'Card Draw': draw, Ramp: ramp, Removal: removal, Protection: protection, Plan: plan,
+      Flavor: flavor, 'Win Cons': winCons, typeLand: lands, mvWithoutLands: mv } = values;
+    if (typeof draw === 'number' && typeof ramp === 'number' && typeof removal === 'number'
+        && typeof protection === 'number' && typeof plan === 'number' && typeof flavor === 'number'
+        && typeof winCons === 'number' && typeof lands === 'number' && typeof mv === 'number') {
+      values.power = (draw + 0.9 * ramp + 0.8 * removal + 0.7 * protection + plan + 0.75 * flavor + 1.5 * winCons + lands)
+        * (5 + mv - favoriteMeanMv);
+    }
+  }
+  return rows;
 }
 
 const comparisonFilterKeys = ['search', 'color', 'status'] as const;
@@ -459,6 +486,7 @@ export function displayValue(columnId: string, value: Value): string {
   if (value === null) return 'Unavailable';
   if (typeof value === 'number' && columnId === 'price') return usd.format(value / 100);
   if (typeof value === 'number' && meanColumn(columnId)) return value.toFixed(2);
+  if (typeof value === 'number' && columnId === 'power') return value.toFixed(0);
   return String(value);
 }
 

@@ -43,7 +43,6 @@ test('tag coverage distinguishes missing tags from zero and counts copies only o
   assert.equal(detail.columns.Vegetables.value, 1);
   assert.deepEqual(detail.columns['Card Draw'].cards.map(card => card.name), ['Growth Spiral']);
   assert.equal(detail.columns.Vegetables.cards[0].printing?.finish, 'foil');
-  assert.equal(analyticsRow(tracked(tagged), settings).values.total, null);
 });
 
 test('a public clipboard export keeps a combined list, known sideboard and unavailable commander/tag coverage', () => {
@@ -96,7 +95,7 @@ function metricSnapshot(cards: Card[], completeBoards: Snapshot['completeBoards'
 const cardTypeIds = ['typeCreature', 'typeSorcery', 'typeInstant', 'typeArtifact', 'typeEnchantment', 'typeLand'];
 
 test('verified metric columns replace the ambiguous sheet breakdown and spotlight tags', () => {
-  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', ...cardTypeIds, 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor']);
+  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'power', ...cardTypeIds, 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor']);
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Devotion').map(column => column.id), DEVOTION_COLORS.map(color => `devotion${color}`));
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(({ id, label }) => [id, label]), [
     ['typeCreature', 'Creatures'], ['typeSorcery', 'Sorceries'], ['typeInstant', 'Instants'],
@@ -122,7 +121,7 @@ test('devotion counts cost symbols and copies, includes commander and lands, and
   assert.equal(values.devotionC, 2);
   assert.deepEqual(CARD_TYPES.map(type => values[`type${type}`]), [3, 3, 2, 1, 2, 1, 1, 2]);
   assert.equal(values.deckCopies, 10);
-  for (const id of ['rank', 'total', 'uniqueness']) assert.equal(values[id], null);
+  for (const id of ['rank', 'uniqueness']) assert.equal(values[id], null);
 });
 
 test('both split halves contribute devotion and distinct types, once per copy per type', () => {
@@ -339,6 +338,38 @@ test('Win Cons scores 3 full and 5 half-weight copies as 5.5 points', () => {
   ].join('\r\n'));
 });
 
+test('estimated power uses Phil’s weighted roles, lands and unfiltered Favorites MV without treating missing inputs as zero', () => {
+  const deck = (id: string, mv: number | null, cards: Card[], isFavorite = true) => ({
+    ...tracked({ ...metricSnapshot(cards.map(card => ({ ...card, manaValue: mv }))), name: id, tagScope: 'deck' }),
+    id, isFavorite,
+  });
+  const favorites = favoriteRows([
+    deck('Target', 2, [
+      taggedCard('Draw', 9, ['Card Draw-']),
+      taggedCard('Ramp', 5, ['Ramp']),
+      taggedCard('Removal', 5, ['Removal+']),
+      taggedCard('Protection', 10, ['Protection']),
+      taggedCard('Vegetables does not count', 20, ['Vegetables']),
+      taggedCard('Plan', 3, ['P-Combo']),
+      taggedCard('Flavor', 2, ['F-Story']),
+      taggedCard('Win', 1, ['Win Con']),
+      taggedCard('Half-win', 1, ['Win Con-'], 'commander'),
+      { ...metricCard('Land', 2, '', 'Land'), tags: [] },
+      taggedCard('Excluded sideboard', 30, ['Card Draw'], 'sideboard'),
+    ]),
+    deck('Known zero', 4, [taggedCard('No matching tags', 1, [])]),
+    deck('Unknown tags', 3, [taggedCard('Tag coverage missing', 1, null)]),
+    deck('Unknown MV', null, [taggedCard('Missing mana value', 1, ['Card Draw'])]),
+    deck('Not a favorite', 9, [taggedCard('Excluded from benchmark', 1, ['Plan'])], false),
+  ], scoringSettings);
+  // The weighted inputs total 30.75; deck MV 2 minus mean MV 3 gives a multiplier of 4.
+  assert.deepEqual(favorites.map(row => row.values.power), [123, 0, null, null]);
+  assert.equal(comparisonModel(favorites).summary.power, 61.5);
+  const filtered = comparisonModel(favorites, { filters: { search: 'Target' }, columnIds: ['power'] });
+  assert.equal(filtered.summary.power, 123);
+  assert.equal(comparisonCsv(filtered), '"Deck","Estimated Power"\r\n"Target","123"\r\n"Median counts and scores","123"\r\n');
+});
+
 test('Plan and Flavor count prefixed tags once per copy without changing exact-tag scoring', () => {
   const deck = tracked({ ...metricSnapshot([
     taggedCard('Conflict', 1, ['Removal-', 'Removal', 'Removal+', 'Card Draw-', 'CARD DRAW-', 'P-', 'F-']),
@@ -488,7 +519,7 @@ test('CSV defaults and explicit columns preserve formatting and partial price co
     '',
   ].join('\r\n'));
   const [defaultHeader] = comparisonCsv(comparisonModel(rows)).split('\r\n');
-  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Creatures","Sorceries","Instants","Artifacts","Enchantments","Lands","Draw","Ramp","Removal","Protection","Win Cons","Plan","Flavor"');
+  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Estimated Power","Creatures","Sorceries","Instants","Artifacts","Enchantments","Lands","Draw","Ramp","Removal","Protection","Win Cons","Plan","Flavor"');
   assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithLands', 'typeLand', 'syncStatus', 'devotionR'] })), [
     '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","Lands","R Devotion"',
     '"In one","Synced","$3.75","1.00","0","3"',
@@ -562,6 +593,8 @@ test('dashboard export link preserves filtered deck IDs, columns, totals and cov
   assert.equal(footer[column('price')], '$4.75 (partial; 4/5 copies priced)');
   assert.equal(footer[column('mvWithLands')], '1.56');
   assert.equal(footer[column('mvWithoutLands')], '1.56');
+  assert.deepEqual(body.map(row => row[column('power')]), ['19', '8', 'Unavailable']);
+  assert.equal(footer[column('power')], '14');
   assert.equal(footer[column('Removal')], '1');
   assert.deepEqual(body.map(row => row[column('Win Cons')]), ['3', '0.5', 'Unavailable']);
   assert.equal(footer[column('Win Cons')], '1.75');

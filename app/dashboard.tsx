@@ -30,7 +30,7 @@ function optionLabel({ id, label }: Column) {
 
 const shortLabels: Record<string, string> = {
   identity: 'Identity', source: 'Source', syncStatus: 'Status', deckCopies: 'Copies',
-  price: 'Price', mvWithLands: 'MV incl. lands', mvWithoutLands: 'MV',
+  price: 'Price', mvWithLands: 'MV incl. lands', mvWithoutLands: 'MV', power: 'Power',
   typeCreature: 'Creat.', typeSorcery: 'Sorc.', typeInstant: 'Inst.', typeArtifact: 'Artif.', typeEnchantment: 'Ench.',
   Protection: 'Protect.',
   devotionW: 'W', devotionU: 'U', devotionB: 'B', devotionR: 'R', devotionG: 'G', devotionC: 'C',
@@ -170,10 +170,11 @@ function MedianLegend({ columns, metrics, sample }: { columns: Column[]; metrics
       <p>The summary shows a price total, mean mana values, and medians for counts and scores across matching favorites.</p>
       <p><strong>0</strong> means a verified zero; <strong>—</strong> means unavailable.</p>
       <p>Draw, Ramp, Removal, Protection, and Win Cons total weighted points across card copies, including fractional points. Card Types show primary-deck copies; a multitype card counts in each applicable column.</p>
+      <p><strong>Estimated Power:</strong> (Draw + 0.9 × Ramp + 0.8 × Removal + 0.7 × Protection + Plan + 0.75 × Flavor + 1.5 × Win Cons + Lands) × (5 + deck MV − mean Favorites MV). MV excludes lands. The mean uses all Favorites, even when the table is filtered.</p>
       <ul>{columns.map(({ id, label, group }) => {
         const { min, max, median, known } = metrics[id];
-        const unit = group === 'Devotion' ? 'pips' : isScoredRole(id) ? 'points' : 'copies';
-        return <li key={id}>{label}: {min == null ? 'Unavailable' : `${min}–${max} ${unit} · median ${median}`} · {known} / {sample} decks</li>;
+        const unit = group === 'Devotion' ? 'pips' : id === 'power' || isScoredRole(id) ? 'points' : 'copies';
+        return <li key={id}>{label}: {min == null ? 'Unavailable' : `${displayValue(id, min)}–${displayValue(id, max)} ${unit} · median ${displayValue(id, median)}`} · {known} / {sample} decks</li>;
       })}</ul>
     </details>
   </div>;
@@ -299,9 +300,11 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
                 const header = table.getColumn(column.id);
                 const direction = header?.getIsSorted();
                 const label = shortLabels[column.id] ?? column.label;
-                const title = isScoredRole(column.id)
-                  ? `${column.label} · weighted points per copy: ${data.settings.scoringRules[column.id].map(({ tag, weight }) => `${tag} = ${weight}`).join(' · ') || 'no rules'}`
-                  : column.label;
+                const title = column.id === 'power'
+                  ? 'Estimated Power · Phil’s formula, using average MV across all Favorites. See Metric definitions & coverage.'
+                  : isScoredRole(column.id)
+                    ? `${column.label} · weighted points per copy: ${data.settings.scoringRules[column.id].map(({ tag, weight }) => `${tag} = ${weight}`).join(' · ') || 'no rules'}`
+                    : column.label;
                 return <th key={column.id} scope="col" className={`${column.id === 'name' ? 'sticky-name' : ''} ${column.numeric ? 'numeric' : ''} ${index === 1 || index > 0 && column.group !== columns[index - 1].group ? 'group-start' : ''}`} aria-sort={direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : undefined}><button type="button" title={title} aria-label={`Sort by ${column.label}`} onClick={header?.getToggleSortingHandler()}>{label}<span className="sort-mark" aria-hidden="true">{direction === 'asc' ? '↑' : direction === 'desc' ? '↓' : '↕'}</span></button></th>;
               })}</tr>
             </thead>
@@ -329,7 +332,7 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
       </section>
       {selected.length > 0 && <SelectedComparison selected={selected} roles={roles} benchmark={benchmark} clear={() => setSelectedIds([])} />}
       {rows.length > 0 && <TypicalManaCurve {...benchmark} />}
-      <details className="metric-method"><summary>How the numbers work</summary><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Total, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></details>
+      <details className="metric-method"><summary>How the numbers work</summary><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></details>
     </main>
     {view && discovery && <ManagementDrawer data={{ ...data, discovery }} view={view} onView={setView} onClose={() => setView(null)} notice={notice} error={error} />}
   </>;
