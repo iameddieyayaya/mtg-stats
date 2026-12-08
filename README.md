@@ -139,7 +139,7 @@ Use **Price source** to switch the dashboard, deck details, and CSV between TCGp
 Search (name or strategy), commander color identity, and sync status filter the favorite set. **Favorites overview** starts with the mana devotion pie (share of mana symbols from decks with complete costs, not commander color identity) and color leaders, followed by combined deck price, unweighted mean of known per-deck mana averages excluding lands, and median primary-deck land copies. Coverage notes appear when available values represent only part of the filtered set. **Typical mana curve** shows the median copy count per mana-value bin, excluding lands, for matching decks with complete curves.
 
 **Favorite cards** ranks nonlands found in at least two matching favorites, counting each deck once regardless of copies or printings. Missing card types or incomplete primary boards can hide matches. Deck selection, table sorting, and visible columns do not change the results.
-Thumbnails show one saved printing per card and appear after its snapshot is refreshed or imported. Image files load directly from Scryfall’s CDN.
+Thumbnails show one saved printing per card and appear after its snapshot is refreshed or imported. Hover over a thumbnail for a larger preview. Image files load directly from Scryfall’s CDN.
 
 **Color leaders** shows which matching decks have the highest share of each colored pip among their own colored pips. Ties are shown; decks with incomplete costs or no colored pips do not qualify. Sort the devotion columns to compare raw pip counts instead.
 
