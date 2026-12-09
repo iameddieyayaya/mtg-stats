@@ -54,6 +54,10 @@
 .pricePanel { margin-bottom: 10px; }
 .shell .priceTotal { color: var(--ink); font: 650 24px/1.5 var(--mono); margin-block: 4px; }
 .boardLabel { display: block; color: var(--muted); font-size: 11px; }
+.priceConcentration { margin-block: 10px; padding-block: 8px; border-block: 1px solid var(--line); }
+.priceConcentration ol { max-width: 34rem; margin: 6px 0 0; padding: 0; list-style: none; }
+.priceConcentration li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
+.priceConcentration li > span { font-family: var(--mono); }
 .pricePanel td { vertical-align: top; }
 .pricePanel th:nth-last-child(-n+2), .pricePanel td:nth-last-child(-n+2) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }

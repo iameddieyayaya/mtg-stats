@@ -1,10 +1,10 @@
 import Link from 'next/link';
 import { cookies } from 'next/headers';
-import { favoriteCardIndex, favoriteRows } from '@/lib/analytics';
+import { favoriteCardIndex, favoriteRows, roleManaCurve } from '@/lib/analytics';
 import { loginConfigured, loginMode, sessionRole } from '@/lib/auth';
 import { getSettings, listTracked } from '@/lib/store';
 import { sourceStatus } from '@/lib/source';
-import { PRICE_MARKET_COOKIE, PROFILE, deckLabel, priceMarketOf } from '@/lib/types';
+import { PRICE_MARKET_COOKIE, PROFILE, SCORED_ROLES, deckLabel, priceMarketOf } from '@/lib/types';
 import { mutate } from './actions';
 import { Dashboard } from './dashboard';
 import styles from './secondary.module.css';
@@ -39,7 +39,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Fla
   const priceMarket = priceMarketOf(cookieStore.get(PRICE_MARKET_COOKIE)?.value);
   const rows = favoriteRows(decks, settings, priceMarket);
   const favoriteCards = favoriteCardIndex(decks);
+  const roleManaByDeck = Object.fromEntries(decks.filter(deck => deck.isFavorite).map(deck => [
+    deck.id, Object.fromEntries(SCORED_ROLES.map(role => [role, roleManaCurve(deck, settings, role)])),
+  ]));
   const roster = owner ? decks.map(deck => ({ id: deck.id, isFavorite: deck.isFavorite, paused: deck.paused, importedAt: deck.importedAt, lastSuccess: deck.lastSuccess, lastError: deck.lastError, name: deckLabel(deck) })) : [];
   const account = role ? 'sign-out' : configured ? 'sign-in' : null;
-  return <Dashboard data={{ decks: roster, rows, favoriteCards, priceMarket, settings, discovery: owner ? discovery : null, source }} account={account} notice={flash.notice} error={flash.error} />;
+  return <Dashboard data={{ decks: roster, rows, favoriteCards, roleManaByDeck, priceMarket, settings, discovery: owner ? discovery : null, source }} account={account} notice={flash.notice} error={flash.error} />;
 }

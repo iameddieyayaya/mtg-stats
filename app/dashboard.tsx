@@ -3,12 +3,13 @@
 import Link from 'next/link';
 import { memo, useMemo, useState, useTransition } from 'react';
 import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, heatBand, sharedFavoriteCards, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type FavoriteCardIndex, type MetricStats, type SharedFavoriteCards } from '../lib/analytics';
-import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PRICE_MARKETS, PROFILE, isScoredRole, profileUrl, type PriceMarket } from '../lib/types';
+import { COLUMNS, CURVE_BINS, DEFAULT_COLUMNS, ROLE_MANA_BUCKETS, SYNC_STATUSES, colorLeaders, comparisonModel, devotionDistribution, displayValue, favoriteDeckOverlaps, heatBand, sharedFavoriteCards, type AnalyticsRow, type ColorLeaderGroup, type ComparisonModel, type FavoriteCardIndex, type MetricStats, type SharedFavoriteCards, type roleManaCurve } from '../lib/analytics';
+import { COLORS, COLOR_NAMES, COUNT_ROLES, DEVOTION_COLORS, DEVOTION_NAMES, PRICE_MARKETS, PROFILE, SCORE_LABELS, SCORED_ROLES, isScoredRole, profileUrl, type PriceMarket, type ScoredRole } from '../lib/types';
 import { setPriceMarket } from './actions';
 import { Feedback, ManagementDrawer, Operation, timestamp, type ManagementData, type ManagementView } from './dashboard-management';
 
-type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; favoriteCards: FavoriteCardIndex; priceMarket: PriceMarket; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
+type RoleManaByDeck = Record<string, Record<string, ReturnType<typeof roleManaCurve>>>;
+type DashboardProps = { data: Omit<ManagementData, 'discovery'> & { rows: AnalyticsRow[]; favoriteCards: FavoriteCardIndex; roleManaByDeck: RoleManaByDeck; priceMarket: PriceMarket; discovery: ManagementData['discovery'] | null }; account: 'sign-in' | 'sign-out' | null; notice?: string; error?: string };
 type Column = typeof COLUMNS[number];
 const columnDefinitions: ColumnDef<AnalyticsRow>[] = COLUMNS.map(column => ({
   id: column.id,
@@ -153,6 +154,38 @@ const FavoritesOverview = memo(function FavoritesOverview({ rows, summary, bench
   </section>;
 });
 
+function DeckOverlap({ index, selected }: { index: FavoriteCardIndex; selected: AnalyticsRow[] }) {
+  const [includeBasics, setIncludeBasics] = useState(false);
+  const names = new Map(selected.map(({ id, values }) => [id, values.name]));
+  const pairs = favoriteDeckOverlaps(index, [...names.keys()], includeBasics);
+  return <details className="panel deck-overlap">
+    <summary>Deck overlap</summary>
+    {pairs.length === 0 ? <p className="small muted">Select 2–4 favorites to compare their cards.</p> : <>
+      <label className="checkbox-label"><input type="checkbox" checked={includeBasics} onChange={event => setIncludeBasics(event.target.checked)} /> Include basic lands</label>
+      <p className="small muted">Shared distinct cards divided by the union of distinct cards in the pair. Each card name counts once, regardless of printing or copies.</p>
+      {pairs.map(({ leftId, rightId, complete, sharedCount, unionCount, percentage, shared, leftOnly, rightOnly }) => {
+        const left = names.get(leftId);
+        const right = names.get(rightId);
+        return <details className="overlap-pair" key={JSON.stringify([leftId, rightId].sort())}>
+          <summary><strong>{left} / {right}</strong> · {complete ? `${sharedCount} / ${unionCount} shared (${share.format(percentage / 100)})` : 'Unavailable'}</summary>
+          {complete ? <div className="overlap-lists">
+            <OverlapList title="Shared cards" cards={shared} />
+            <OverlapList title={`Only in ${left}`} cards={leftOnly} />
+            <OverlapList title={`Only in ${right}`} cards={rightOnly} />
+          </div> : <p className="small muted">Both decks need a complete saved primary list to compare their cards.</p>}
+        </details>;
+      })}
+    </>}
+  </details>;
+}
+
+function OverlapList({ title, cards }: { title: string; cards: { identity: string; name: string }[] }) {
+  return <div>
+    <h3>{title} <span className="muted">({cards.length})</span></h3>
+    {cards.length ? <ul className="contributor-list">{cards.map(({ identity, name }) => <li key={identity}>{name}</li>)}</ul> : <p className="small muted">None</p>}
+  </div>;
+}
+
 function FavoriteCards({ entries, completeDecks, sample }: SharedFavoriteCards & { sample: number }) {
   return <details className="panel favorite-cards">
     <summary>Favorite cards <span className="count-badge" aria-live="polite">{entries.length}</span></summary>
@@ -171,14 +204,55 @@ function FavoriteCards({ entries, completeDecks, sample }: SharedFavoriteCards &
   </details>;
 }
 
-function TypicalManaCurve({ curve, sample }: ComparisonModel['benchmark']) {
+function TypicalManaCurve({ curve, sample, selected, roleManaByDeck }: ComparisonModel['benchmark'] & {
+  selected: AnalyticsRow[]; roleManaByDeck: RoleManaByDeck;
+}) {
   const { known } = curve[0];
   return <details className="panel typical-curve">
     <summary>Typical mana curve</summary>
     <p className="small muted">Median copies excluding lands · {known} / {sample} decks known</p>
     {known === 0 ? <p className="small muted">No matching decks have a complete mana curve.</p> :
       <dl>{CURVE_BINS.map((bin, index) => <div key={bin}><dt>MV {bin}</dt><dd>{curve[index].median}</dd></div>)}</dl>}
+    <RoleManaPoints selected={selected} roleManaByDeck={roleManaByDeck} />
   </details>;
+}
+
+function RoleManaPoints({ selected, roleManaByDeck }: { selected: AnalyticsRow[]; roleManaByDeck: RoleManaByDeck }) {
+  const [role, setRole] = useState<ScoredRole>('Card Draw');
+  const label = SCORE_LABELS[role];
+  const decks = selected.map(({ id, values }) => ({ id, name: values.name, result: roleManaByDeck[id][role] }));
+  return <section className="role-mana">
+    <h3>Role points by mana value</h3>
+    <label>Role <select value={role} onChange={event => {
+      if (isScoredRole(event.target.value)) setRole(event.target.value);
+    }}>{SCORED_ROLES.map(role => <option key={role} value={role}>{SCORE_LABELS[role]}</option>)}</select></label>
+    {!decks.length ? <p className="small muted">Select one or more favorites to see role points by mana value.</p> : <>
+      {decks.map(({ id, name, result: { value, early } }) => <p className="small" key={id}>
+        {decks.length > 1 && <><strong>{name}</strong> · </>}{label} · {value === null ? 'Unavailable from saved tags and scoring rules'
+          : early ? `${early.points} of ${value} points at mana value 0–2 (${share.format(early.fraction)})`
+          : 'Verified zero role points'}
+      </p>)}
+      <p className="small muted">Low mana value does not guarantee early use; card conditions still apply. Open a points value to see its contributors.</p>
+      <table key={role}>
+        <caption className="sr-only">{label} points by mana value</caption>
+        <thead><tr><th scope="col">Mana value</th>{decks.map(({ id, name }) => <th scope="col" key={id}>{name}</th>)}</tr></thead>
+        <tbody>{ROLE_MANA_BUCKETS.map((label, index) => <tr key={label}>
+          <th scope="row">{label}</th>
+          {decks.map(({ id, name, result }) => {
+            const bucket = result.buckets?.[index];
+            return <td key={id}>{!bucket ? <Missing /> : bucket.cards.length ? <details>
+              <summary aria-label={`${bucket.points} points, ${name}, ${label}`}>{bucket.points}</summary>
+              <ul className="contributor-list">{bucket.cards.map(({ name, quantity, matched, chosen }, index) => <li key={index}>
+                <strong>{name}</strong> × {quantity}<br />
+                Matched: {matched.map(({ tag }) => tag).join(', ')}<br />
+                Selected: {chosen.tag} × {chosen.weight}
+              </li>)}</ul>
+            </details> : '0'}</td>;
+          })}
+        </tr>)}</tbody>
+      </table>
+    </>}
+  </section>;
 }
 
 function MedianLegend({ columns, metrics, sample }: { columns: Column[]; metrics: Record<string, MetricStats>; sample: number }) {
@@ -360,8 +434,9 @@ export function Dashboard({ data, account, notice, error }: DashboardProps) {
         {rows.length > 0 && <MedianLegend columns={medianColumns} metrics={benchmark.metrics} sample={benchmark.sample} />}
       </section>
       {selected.length > 0 && <SelectedComparison selected={selected} roles={roles} benchmark={benchmark} clear={() => setSelectedIds([])} />}
+      <DeckOverlap index={data.favoriteCards} selected={selected} />
       <FavoriteCards {...favoriteCards} sample={rows.length} />
-      {rows.length > 0 && <TypicalManaCurve {...benchmark} />}
+      {rows.length > 0 && <TypicalManaCurve {...benchmark} selected={selected} roleManaByDeck={data.roleManaByDeck} />}
       <details className="metric-method"><summary>How the numbers work</summary><p>Primary deck only: a complete decklist or main plus commander. Colored components of hybrid and Phyrexian pips count once each; {'{C}'} counts separately. All saved faces count, weighted by copies. Types can overlap. Rank, Uniqueness and sheet C/X/P are unavailable without verified definitions.</p></details>
     </main>
     {view && discovery && <ManagementDrawer data={{ ...data, discovery }} view={view} onView={setView} onClose={() => setView(null)} notice={notice} error={error} />}

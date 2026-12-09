@@ -1,4 +1,4 @@
-import { BOARD_NAMES, BOARDS, CARD_KINGDOM_PRICE_VENDOR, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type PriceMarket, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
+import { BOARD_NAMES, BOARDS, CARD_KINGDOM_PRICE_VENDOR, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type PriceMarket, type ScoredRole, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
 import { normalizePrintingName, primaryCards } from './snapshot';
 
 type Value = string | number | null;
@@ -9,7 +9,9 @@ type PriceCoverage = { pricedCopies: number; totalCopies: number | null; partial
 type PriceContributor = { card: Card; unitCents: number; totalCents: number; source: string; fallbackFinish?: 'nonfoil' };
 export type AnalyticsRow = { id: string; values: Record<string, Value>; colorIdentity: ManaColor[] | null; syncStatus: SyncStatus; curve: number[] | null; pricing: PriceCoverage };
 type FavoriteCard = Pick<Card, 'name' | 'thumbnailUrl'>;
-export type FavoriteCardIndex = { cards: (FavoriteCard & { deckIds: string[] })[]; completeDeckIds: string[] };
+type FavoriteCardMembership = FavoriteCard & { deckIds: string[] };
+type FavoriteIdentity = { identity: string; name: string; basicLand: boolean; deckIds: string[]; nonland?: FavoriteCardMembership };
+export type FavoriteCardIndex = { cards: FavoriteIdentity[]; primaryDeckIds: string[]; completeDeckIds: string[] };
 export type SharedFavoriteCards = { entries: (FavoriteCard & { deckCount: number })[]; completeDecks: number };
 export const CURVE_BINS = ['0', '1', '2', '3', '4', '5', '6', '7+'] as const;
 export type MetricStats = { known: number; min: number | null; max: number | null; median: number | null };
@@ -139,10 +141,11 @@ type TagBreakdown = { value: number | null; cards: TagContributor[] };
 const pointScale = 100;
 const pointUnits = (points: number) => Math.round(points * pointScale);
 
-function tagBreakdowns(snapshot: Snapshot | null, primary: Card[] | null, { mappings, scoringRules }: TagSettings, includeCards: boolean) {
+function tagBreakdowns<T extends TagColumn>(snapshot: Snapshot | null, primary: Card[] | null, { mappings, scoringRules }: TagSettings, includeCards: boolean, requested: readonly T[]) {
   const scope = snapshot?.tagScope && primary?.every(card => card.tags !== null) ? snapshot.tagScope : null;
-  const columns = {} as Record<TagColumn, TagBreakdown>;
-  for (const column of TAG_COLUMNS) {
+  const columns = {} as Record<T, TagBreakdown>;
+  for (const key of requested) {
+    const column: TagColumn = key;
     const scored = isScoredRole(column);
     const weights = scored
       ? new Map(scoringRules[column]?.map(({ tag, weight }) => [normalizeTag(tag), weight]))
@@ -150,7 +153,7 @@ function tagBreakdowns(snapshot: Snapshot | null, primary: Card[] | null, { mapp
     const cards: TagContributor[] = [];
     let total = 0;
     if (!scope || !primary || !weights.size) {
-      columns[column] = { value: null, cards };
+      columns[key] = { value: null, cards };
       continue;
     }
     // The default Plan and Flavor mappings are prefixes; custom labels stay exact.
@@ -181,16 +184,47 @@ function tagBreakdowns(snapshot: Snapshot | null, primary: Card[] | null, { mapp
       total += contribution;
       if (matched) cards.push({ ...card, matched, chosen: { tag: chosenTag, weight: chosenWeight }, contribution: contribution / pointScale, conflict });
     }
-    columns[column] = { value: total / pointScale, cards };
+    columns[key] = { value: total / pointScale, cards };
   }
   return { columns, scope };
 }
 
 export function tagDetails(deck: TrackedDeck, settings: TagSettings) {
   const snapshot = activeSnapshot(deck);
-  const details = tagBreakdowns(snapshot, snapshot && primaryCards(snapshot), settings, true);
+  const details = tagBreakdowns(snapshot, snapshot && primaryCards(snapshot), settings, true, TAG_COLUMNS);
   const source = details.scope ? deck.remoteSnapshot ? 'Approved feed' : 'Owner export' : null;
   return { ...details, source };
+}
+
+export const ROLE_MANA_BUCKETS = [...CURVE_BINS, 'Lands', 'Unknown mana value'] as const;
+type RoleManaContributor = Pick<TagContributor, 'name' | 'quantity' | 'matched' | 'chosen' | 'contribution'>;
+type RoleManaBucket = { points: number; cards: RoleManaContributor[] };
+type RoleManaCurve = { value: null; buckets: null; early: null } | {
+  value: number;
+  buckets: RoleManaBucket[];
+  early: { points: number; fraction: number } | null;
+};
+
+export function roleManaCurve(deck: TrackedDeck, settings: TagSettings, role: ScoredRole): RoleManaCurve {
+  const snapshot = activeSnapshot(deck);
+  const { value, cards } = tagBreakdowns(snapshot, snapshot && primaryCards(snapshot), settings, true, [role]).columns[role];
+  if (value === null) return { value: null, buckets: null, early: null };
+
+  const lands = CURVE_BINS.length;
+  const buckets = ROLE_MANA_BUCKETS.map((): RoleManaBucket => ({ points: 0, cards: [] }));
+  let earlyUnits = 0;
+  for (const { typeLine, manaValue, name, quantity, matched, chosen, contribution } of cards) {
+    const index = cardTypes(typeLine)?.has('Land') ? lands
+      : manaValue != null && Number.isFinite(manaValue) && manaValue >= 0 ? Math.min(Math.floor(manaValue), lands - 1)
+      : lands + 1;
+    const bucket = buckets[index];
+    const units = pointUnits(contribution);
+    bucket.points += units;
+    bucket.cards.push({ name, quantity, matched, chosen, contribution });
+    if (index <= 2) earlyUnits += units;
+  }
+  for (const bucket of buckets) bucket.points /= pointScale;
+  return { value, buckets, early: value === 0 ? null : { points: earlyUnits / pointScale, fraction: earlyUnits / pointUnits(value) } };
 }
 
 export function scoreFormula({ value, cards }: TagBreakdown): string | null {
@@ -249,7 +283,18 @@ function priceBreakdown(snapshot: Snapshot | null, primary: Card[] | null, inclu
 }
 
 export function priceDetails(snapshot: Snapshot | null, market: PriceMarket = 'tcgplayer') {
-  return priceBreakdown(snapshot, snapshot && primaryCards(snapshot), true, market);
+  const details = priceBreakdown(snapshot, snapshot && primaryCards(snapshot), true, market);
+  // With contributors, cents is the sum of their quotes, not a provider deck total.
+  if (!details.contributors.length || details.cents === null) return { ...details, topFive: null };
+  const entries = details.contributors.slice(0, 5);
+  const subtotalCents = entries.reduce((sum, { totalCents }) => sum + totalCents, 0);
+  return {
+    ...details,
+    topFive: {
+      entries, subtotalCents, pricedSubtotalCents: details.cents,
+      percentage: details.cents === 0 ? null : subtotalCents / details.cents * 100,
+    },
+  };
 }
 
 export function analyticsRow(deck: TrackedDeck, settings: TagSettings, market: PriceMarket = 'tcgplayer'): AnalyticsRow {
@@ -259,7 +304,7 @@ export function analyticsRow(deck: TrackedDeck, settings: TagSettings, market: P
   const metrics = primaryMetrics(primary);
   const syncStatus: SyncStatus = deck.paused ? 'Paused' : deck.lastError ? 'Refresh failed' : deck.remoteSnapshot ? 'Synced' : deck.importedSnapshot ? 'Imported' : 'No snapshot';
   const { cents, pricedCopies, totalCopies, partial } = priceBreakdown(snapshot, primary, false, market);
-  const tags = tagBreakdowns(snapshot, primary, settings, false);
+  const tags = tagBreakdowns(snapshot, primary, settings, false, TAG_COLUMNS);
   const values: Record<string, Value> = {
     name: deckLabel(deck), identity: colorIdentity ? colorIdentity.join(' · ') || 'Colorless' : null,
     strategy: deck.strategy ?? snapshot?.strategy ?? null, rank: null,
@@ -312,7 +357,8 @@ export function favoriteRows(decks: TrackedDeck[], settings: TagSettings, market
 }
 
 export function favoriteCardIndex(decks: readonly TrackedDeck[]): FavoriteCardIndex {
-  const byName = new Map<string, FavoriteCardIndex['cards'][number]>();
+  const byName = new Map<string, FavoriteIdentity>();
+  const primaryDeckIds: string[] = [];
   const completeDeckIds: string[] = [];
   const seenDeckIds = new Set<string>();
   for (const deck of decks) {
@@ -321,29 +367,30 @@ export function favoriteCardIndex(decks: readonly TrackedDeck[]): FavoriteCardIn
     const snapshot = activeSnapshot(deck);
     const cards = snapshot && primaryCards(snapshot);
     if (!cards) continue;
+    primaryDeckIds.push(deck.id);
     let complete = true;
     for (const card of cards) {
       const types = cardTypes(card.typeLine);
-      if (!types) {
-        complete = false;
-        continue;
-      }
-      if (types.has('Land')) continue;
-      const key = normalizePrintingName(card.name);
-      const entry = byName.get(key);
-      if (!entry) byName.set(key, { name: card.name, deckIds: [deck.id], ...(card.thumbnailUrl ? { thumbnailUrl: card.thumbnailUrl } : {}) });
-      else {
-        if (!entry.thumbnailUrl && card.thumbnailUrl) entry.thumbnailUrl = card.thumbnailUrl;
-        if (entry.deckIds[entry.deckIds.length - 1] !== deck.id) entry.deckIds.push(deck.id);
+      if (!types) complete = false;
+      const identity = normalizePrintingName(card.name);
+      let entry = byName.get(identity);
+      const land = types?.has('Land') ?? false;
+      const basicLand = land && (types?.has('Basic') ?? false);
+      if (!entry) {
+        entry = { identity, name: card.name, basicLand, deckIds: [] };
+        byName.set(identity, entry);
+      } else if (basicLand) entry.basicLand = true;
+      if (entry.deckIds.at(-1) !== deck.id) entry.deckIds.push(deck.id);
+      if (types && !land) {
+        const nonland = entry.nonland ??= { name: card.name, deckIds: [] };
+        if (!nonland.thumbnailUrl && card.thumbnailUrl) nonland.thumbnailUrl = card.thumbnailUrl;
+        if (nonland.deckIds.at(-1) !== deck.id) nonland.deckIds.push(deck.id);
       }
     }
     if (complete) completeDeckIds.push(deck.id);
   }
-  const cards: FavoriteCardIndex['cards'] = [];
-  for (const entry of byName.values()) {
-    if (entry.deckIds.length >= 2) cards.push(entry);
-  }
-  return { cards, completeDeckIds };
+  const cards = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  return { cards, primaryDeckIds, completeDeckIds };
 }
 
 export function sharedFavoriteCards(index: FavoriteCardIndex, rows: readonly Pick<AnalyticsRow, 'id'>[]): SharedFavoriteCards {
@@ -354,7 +401,9 @@ export function sharedFavoriteCards(index: FavoriteCardIndex, rows: readonly Pic
   }
   const entries: SharedFavoriteCards['entries'] = [];
   if (ids.size >= 2) {
-    for (const { name, thumbnailUrl, deckIds } of index.cards) {
+    for (const { nonland } of index.cards) {
+      if (!nonland || nonland.deckIds.length < 2) continue;
+      const { name, thumbnailUrl, deckIds } = nonland;
       let deckCount = 0;
       for (const id of deckIds) {
         if (ids.has(id)) deckCount++;
@@ -365,6 +414,45 @@ export function sharedFavoriteCards(index: FavoriteCardIndex, rows: readonly Pic
       (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
   return { entries, completeDecks };
+}
+
+type OverlapCard = Pick<FavoriteIdentity, 'identity' | 'name'>;
+type DeckOverlap = {
+  leftId: string; rightId: string; complete: boolean;
+  sharedCount: number; unionCount: number; percentage: number;
+  shared: OverlapCard[]; leftOnly: OverlapCard[]; rightOnly: OverlapCard[];
+};
+
+export function favoriteDeckOverlaps(index: FavoriteCardIndex, selectedIds: readonly string[], includeBasicLands = false): DeckOverlap[] {
+  const ids = [...new Set(selectedIds)];
+  if (ids.length < 2) return [];
+  const members = new Map(ids.map(id => [id, new Set<OverlapCard>()]));
+  const primaryDeckIds = new Set(index.primaryDeckIds);
+  for (const card of index.cards) {
+    if (!includeBasicLands && card.basicLand) continue;
+    for (const id of card.deckIds) members.get(id)?.add(card);
+  }
+  const pairs: DeckOverlap[] = [];
+  for (const [i, leftId] of ids.entries()) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const rightId = ids[j];
+      const left = members.get(leftId)!;
+      const right = members.get(rightId)!;
+      const shared: OverlapCard[] = [];
+      const leftOnly: OverlapCard[] = [];
+      const rightOnly: OverlapCard[] = [];
+      for (const card of left) (right.has(card) ? shared : leftOnly).push(card);
+      for (const card of right) if (!left.has(card)) rightOnly.push(card);
+      const sharedCount = shared.length;
+      const unionCount = left.size + rightOnly.length;
+      pairs.push({
+        leftId, rightId, complete: primaryDeckIds.has(leftId) && primaryDeckIds.has(rightId),
+        sharedCount, unionCount, percentage: unionCount === 0 ? 0 : sharedCount / unionCount * 100,
+        shared, leftOnly, rightOnly,
+      });
+    }
+  }
+  return pairs;
 }
 
 const comparisonFilterKeys = ['search', 'color', 'status'] as const;

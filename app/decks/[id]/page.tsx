@@ -11,6 +11,7 @@ import styles from '../../secondary.module.css';
 
 const date = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 });
 
 function priceText(cents: number | null) {
   return cents === null ? 'Unavailable' : usd.format(cents / 100);
@@ -43,6 +44,7 @@ export default async function Detail({ params, searchParams }: { params: Promise
   const peak = curve ? Math.max(1, ...curve) : 1;
   const market = priceMarketOf(cookieStore.get(PRICE_MARKET_COOKIE)?.value);
   const pricing = priceDetails(snapshot, market);
+  const { topFive } = pricing;
   const fallbackCopies = pricing.contributors.reduce((count, { card, fallbackFinish }) => count + (fallbackFinish ? card.quantity : 0), 0);
   const tags = tagDetails(deck, settings);
   const selectedScore = isScoredRole(flash.score) ? flash.score : null;
@@ -85,6 +87,20 @@ export default async function Detail({ params, searchParams }: { params: Promise
         {fallbackCopies > 0 && <p>{fallbackCopies} foil {fallbackCopies === 1 ? 'copy uses' : 'copies use'} a nonfoil price.</p>}
         <p>Provider: {pricing.source ?? 'Unavailable'} · Price as of: {pricing.asOf ? `${date.format(new Date(pricing.asOf))} UTC` : 'Unavailable'}</p>
         <p>{market === 'card-kingdom' ? 'This view uses Card Kingdom quotes saved from Moxfield. It never substitutes a different vendor.' : 'This view prefers TCGplayer Market quotes, then Scryfall for the same printing and finish.'} If a foil price is unavailable, the same printing’s nonfoil price is used and labeled below. Companion, sideboard and maybeboard are excluded. Deck price is not collection value.</p>
+        <div className={styles.priceConcentration}>
+          <h3>Top-five price concentration</h3>
+          {topFive ? <>
+            <p>{priceText(topFive.subtotalCents)} of {priceText(topFive.pricedSubtotalCents)} · {topFive.percentage === null
+              ? 'Share unavailable because the priced subtotal is $0.00.'
+              : `${percent.format(topFive.percentage / 100)} share of priced subtotal`}</p>
+            <ol>{topFive.entries.map(({ card, totalCents, fallbackFinish }, index) => <li key={index}>
+              <div><strong>{card.name}</strong> × {card.quantity}<small className={styles.boardLabel}>
+                <Printing card={card} />{fallbackFinish && ' · Nonfoil fallback'}
+              </small></div>
+              <span>{priceText(totalCents)}</span>
+            </li>)}</ol>
+          </> : <p>{pricing.reported ? 'Unavailable: the provider reported a total without per-card contributions.' : 'Unavailable: no saved per-card quotes for this price source.'}</p>}
+        </div>
         {pricing.contributors.length ? <div className={styles.scroller} role="region" aria-label="Saved price contributors" tabIndex={0}>
           <table><thead><tr><th scope="col">Card / board</th><th scope="col">Printing / finish</th><th scope="col">Source</th><th scope="col">Unit USD × copies</th><th scope="col">Total USD</th></tr></thead>
             <tbody>{pricing.contributors.map(({ card, unitCents, totalCents, source, fallbackFinish }, index) => <tr key={`${card.board}:${card.name}:${index}`}>

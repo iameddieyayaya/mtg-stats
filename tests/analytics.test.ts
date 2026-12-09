@@ -5,11 +5,11 @@ import { test } from 'node:test';
 import { NextRequest } from 'next/server';
 import pg from 'pg';
 import { GET as exportEndpoint } from '../app/api/export/route';
-import { COLUMNS, DEFAULT_COLUMNS, analyticsRow, colorLeaders, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteCardIndex, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, scoreFormula, sharedFavoriteCards, summarize, tagDetails } from '../lib/analytics';
+import { COLUMNS, DEFAULT_COLUMNS, ROLE_MANA_BUCKETS, analyticsRow, colorLeaders, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteCardIndex, favoriteDeckOverlaps, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, roleManaCurve, scoreFormula, sharedFavoriteCards, summarize, tagDetails } from '../lib/analytics';
 import { comparisonCsv } from '../lib/comparison-csv';
 import { parseOwnerExport } from '../lib/owner-export';
 import { db } from '../lib/store';
-import { CARD_TYPES, COLORS, DEFAULT_MAPPINGS, DEFAULT_SCORING_RULES, DEVOTION_COLORS, TAG_COLUMNS, type Card, type Snapshot, type TrackedDeck } from '../lib/types';
+import { CARD_TYPES, COLORS, DEFAULT_MAPPINGS, DEFAULT_SCORING_RULES, DEVOTION_COLORS, SCORED_ROLES, TAG_COLUMNS, type Card, type Snapshot, type TrackedDeck } from '../lib/types';
 
 // Synthetic owner-format sample. This is not a Philthy_Mofo deck or a Sheet row.
 const ownerText = `2 Growth Spiral (RNA) 178 #Ramp #Card Draw #Acceleration
@@ -134,6 +134,51 @@ test('favorite cards rank shared primary nonlands once per matching favorite and
   });
   assert.deepEqual(sharedFavoriteCards(index, matching('Combined')), { entries: [], completeDecks: 1 });
   assert.deepEqual(sharedFavoriteCards(index, matching('No matches')), { entries: [], completeDecks: 0 });
+});
+
+test('deck overlap counts distinct identities, keeps unknown types, and excludes only verified basics by default', () => {
+  const card = (name: string, type: string | null = 'Instant', quantity = 1) => metricCard(name, quantity, null, type);
+  const deck = (id: string, cards: Card[]) => ({ ...tracked(metricSnapshot(cards)), id });
+  const forest = card('Forest', 'Basic Land — Forest', 7);
+  const plains = card('Plains', 'Basic Land — Plains', 5);
+  const tower = card('Command Tower', 'Land');
+  const index = favoriteCardIndex([
+    deck('a', [
+      { ...card('Wanderer’s Call // Echo', 'Instant // Sorcery', 4), printing: { set: 'tst', collector: '1', finish: 'nonfoil' } },
+      { ...card('Wanderer’s Call // Echo', 'Instant // Sorcery'), printing: { set: 'tst', collector: '2', finish: 'foil' } },
+      tower, forest, plains, card('Island', null), card('Left only'),
+    ]),
+    deck('b', [
+      { ...card("wanderer's CALL/echo", 'Instant // Sorcery'), printing: { set: 'other', collector: '8', finish: 'etched' } },
+      tower, forest, card('Unidentified', 'Basic Unknown'), card('Right only'),
+    ]),
+    deck('c', [forest]), deck('d', [plains]),
+  ]);
+  const names = (cards: { name: string }[]) => cards.map(({ name }) => name);
+  const [pair] = favoriteDeckOverlaps(index, ['a', 'b']);
+  assert.equal(pair.sharedCount, 2);
+  assert.equal(pair.unionCount, 6);
+  assert.equal(pair.percentage, 2 / 6 * 100);
+  assert.deepEqual(pair.shared.map(({ identity }) => identity), ['command tower', "wanderer's call // echo"]);
+  assert.deepEqual(names(pair.leftOnly), ['Island', 'Left only']);
+  assert.deepEqual(names(pair.rightOnly), ['Right only', 'Unidentified']);
+
+  const [withBasics] = favoriteDeckOverlaps(index, ['a', 'b'], true);
+  assert.equal(withBasics.sharedCount, 3);
+  assert.equal(withBasics.unionCount, 8);
+  assert.equal(withBasics.percentage, 37.5);
+  assert.deepEqual(names(withBasics.shared), ['Command Tower', 'Forest', 'Wanderer’s Call // Echo']);
+  assert.deepEqual(names(withBasics.leftOnly), ['Island', 'Left only', 'Plains']);
+  assert.deepEqual(names(withBasics.rightOnly), ['Right only', 'Unidentified']);
+  const [empty] = favoriteDeckOverlaps(index, ['c', 'd']);
+  assert.deepEqual([empty.sharedCount, empty.unionCount, empty.percentage], [0, 0, 0]);
+
+  assert.deepEqual(favoriteDeckOverlaps(index, ['a', 'a']), []);
+  for (const [ids, pairs] of [
+    [['a', 'b'], ['ab']],
+    [['a', 'b', 'c'], ['ab', 'ac', 'bc']],
+    [['a', 'b', 'c', 'd', 'a'], ['ab', 'ac', 'ad', 'bc', 'bd', 'cd']],
+  ]) assert.deepEqual(favoriteDeckOverlaps(index, ids).map(({ leftId, rightId }) => leftId + rightId), pairs);
 });
 
 const cardTypeIds = ['typeCreature', 'typeSorcery', 'typeInstant', 'typeArtifact', 'typeEnchantment', 'typeLand'];
@@ -313,20 +358,45 @@ function taggedCard(name: string, quantity: number, tags: string[] | null, board
 
 test('saved Huatli contribution quantities produce exact half-point scores and role statistics', () => {
   const cards = [
-    taggedCard('Minus draw', 13, [' card draw- ']),
-    taggedCard('Regular draw', 9, ['Card Draw'], 'commander'),
+    { ...taggedCard('Minus at zero', 2, [' card draw- ']), manaValue: 0 },
+    { ...taggedCard('Minus at one', 3, ['Card Draw-']), manaValue: 1 },
+    { ...taggedCard('Minus at two', 4, ['Card Draw-']), manaValue: 2 },
+    { ...taggedCard('Minus at six', 4, ['Card Draw-']), manaValue: 6 },
+    { ...taggedCard('Unknown type at two', 1, ['Card Draw']), typeLine: null, manaValue: 2 },
+    { ...taggedCard('Regular at three', 2, ['Card Draw'], 'commander'), manaValue: 3 },
+    { ...taggedCard('Regular at eight', 3, ['Card Draw', 'Card Draw-']), manaValue: 8 },
+    { ...taggedCard('Tagged land', 2, ['Card Draw']), typeLine: 'Land — Forest', manaValue: 0 },
+    taggedCard('Unknown value', 1, ['Card Draw']),
     taggedCard('Minus removal', 10, ['Removal-']),
     taggedCard('Plus removal', 2, ['Removal+']),
     taggedCard('Excluded', 70, ['Card Draw', 'Removal'], 'maybeboard'),
+    taggedCard('Excluded sideboard', 70, ['Card Draw'], 'sideboard'),
+    taggedCard('Excluded companion', 70, ['Card Draw'], 'companion'),
   ];
   const deck = tracked({ ...metricSnapshot(cards), tagScope: 'deck' });
   const draw = tagDetails(deck, scoringSettings).columns['Card Draw'];
   assert.equal(draw.value, 15.5);
   assert.equal(scoreFormula(draw), '(9 × 1) + (13 × 0.5) = 15.5');
-  assert.deepEqual(draw.cards.map(({ chosen, contribution }) => [chosen, contribution]), [
-    [{ tag: ' card draw- ', weight: 0.5 }, 6.5],
-    [{ tag: 'Card Draw', weight: 1 }, 9],
+  const curve = roleManaCurve(deck, scoringSettings, 'Card Draw');
+  assert.equal(curve.value, 15.5);
+  assert.deepEqual(curve.early, { points: 5.5, fraction: 5.5 / 15.5 });
+  assert.ok(curve.buckets);
+  assert.equal(curve.buckets.reduce((total, { points }) => total + points, 0), draw.value);
+  assert.deepEqual(curve.buckets.map(({ points, cards }, index) => [ROLE_MANA_BUCKETS[index], points,
+    cards.map(({ name, quantity, chosen, contribution }) => [name, quantity, chosen.tag, chosen.weight, contribution]),
+  ]), [
+    ['0', 1, [['Minus at zero', 2, ' card draw- ', 0.5, 1]]],
+    ['1', 1.5, [['Minus at one', 3, 'Card Draw-', 0.5, 1.5]]],
+    ['2', 3, [['Minus at two', 4, 'Card Draw-', 0.5, 2], ['Unknown type at two', 1, 'Card Draw', 1, 1]]],
+    ['3', 2, [['Regular at three', 2, 'Card Draw', 1, 2]]],
+    ['4', 0, []],
+    ['5', 0, []],
+    ['6', 2, [['Minus at six', 4, 'Card Draw-', 0.5, 2]]],
+    ['7+', 3, [['Regular at eight', 3, 'Card Draw', 1, 3]]],
+    ['Lands', 2, [['Tagged land', 2, 'Card Draw', 1, 2]]],
+    ['Unknown mana value', 1, [['Unknown value', 1, 'Card Draw', 1, 1]]],
   ]);
+  assert.deepEqual(curve.buckets[7].cards[0].matched, [{ tag: 'Card Draw', weight: 1 }, { tag: 'Card Draw-', weight: 0.5 }]);
   assert.equal(analyticsRow(deck, scoringSettings).values.Removal, 8);
   const extraRemoval = tracked({ ...metricSnapshot([...cards, taggedCard('Regular removal', 3, ['Removal'])]), tagScope: 'deck' });
   assert.equal(analyticsRow(extraRemoval, scoringSettings).values.Removal, 11);
@@ -338,6 +408,33 @@ test('saved Huatli contribution quantities produce exact half-point scores and r
   assert.deepEqual(metricStats(rows, 'Card Draw'), { known: 2, median: 8, min: 0.5, max: 15.5 });
   const csv = comparisonCsv(comparisonModel(rows, { columnIds: ['Card Draw'] }));
   assert.equal(csv, '"Deck","Draw"\r\n"Metadata fixture","15.5"\r\n"Metadata fixture","0.5"\r\n"Deck AAAAAAAAAAAAAAAAAAAAAA","Unavailable"\r\n"Median counts and scores","8"\r\n');
+});
+
+test('role curves use current weights for all five roles and distinguish unknown tags from verified zero', () => {
+  const scoringRules = {
+    'Card Draw': [{ tag: 'Shared', weight: 0.25 }],
+    Ramp: [{ tag: 'Shared', weight: 0.75 }, { tag: 'Extra', weight: 0.5 }],
+    Removal: [{ tag: 'Shared', weight: 1.25 }, { tag: 'Extra', weight: 1.5 }],
+    Protection: [{ tag: 'Extra', weight: 1.75 }],
+    'Win Cons': [{ tag: 'Extra', weight: 2.25 }],
+  };
+  const config = { ...scoringSettings, scoringRules };
+  const card = { ...taggedCard('Versatile', 2, [' extra ', 'SHARED']), manaValue: 2.5 };
+  const snapshot = { ...metricSnapshot([card]), tagScope: 'deck' } satisfies Snapshot;
+  const expected = [[0.5, 'SHARED', 0.25], [1.5, 'SHARED', 0.75], [3, ' extra ', 1.5], [3.5, ' extra ', 1.75], [4.5, ' extra ', 2.25]];
+  for (const [index, role] of SCORED_ROLES.entries()) {
+    const result = roleManaCurve(tracked(snapshot), config, role);
+    const chosen = result.buckets?.[2].cards[0]?.chosen;
+    assert.deepEqual([result.value, chosen?.tag, chosen?.weight], expected[index]);
+    assert.equal(result.buckets?.[2].points, expected[index][0]);
+  }
+  for (const unverified of [metricSnapshot([card]), { ...snapshot, cards: [{ ...card, tags: null }] }]) {
+    assert.deepEqual(roleManaCurve(tracked(unverified), config, 'Ramp'), { value: null, buckets: null, early: null });
+  }
+  const zero = roleManaCurve(tracked({ ...snapshot, cards: [{ ...card, tags: [] }] }), config, 'Ramp');
+  assert.equal(zero.value, 0);
+  assert.equal(zero.early, null);
+  assert.deepEqual(zero.buckets, ROLE_MANA_BUCKETS.map(() => ({ points: 0, cards: [] })));
 });
 
 test('Win Cons scores 3 full and 5 half-weight copies as 5.5 points', () => {
@@ -469,6 +566,7 @@ test('prices exact primary printing copies, keeps partial totals explicit, and r
     [650, 3, 6, true, 'Scryfall', at]);
   assert.deepEqual(result.contributors.map(entry => [entry.card.name, entry.unitCents, entry.card.quantity, entry.totalCents]),
     [['Commander', 400, 1, 400], ['Two copies', 125, 2, 250]]);
+  assert.deepEqual([result.topFive?.subtotalCents, result.topFive?.pricedSubtotalCents, result.topFive?.percentage], [650, 650, 100]);
   assert.deepEqual(result.unpriced.map(card => card.name), ['Unknown price']);
   assert.equal(analyticsRow(tracked(null, snapshot), scoringSettings).values.price, 650);
   const legacy = { ...snapshot, cards: snapshot.cards.map(card => card.name === 'Commander'
@@ -479,10 +577,45 @@ test('prices exact primary printing copies, keeps partial totals explicit, and r
   assert.equal(priceDetails(legacy).cents, 250);
   assert.equal(analyticsRow(tracked(null, legacy), scoringSettings, 'card-kingdom').values.price, 500);
   assert.equal(priceDetails({ ...snapshot, completeBoards: ['main'] }).cents, null);
-  assert.equal(priceDetails(metricSnapshot([quoted('No quote', 1, null)])).cents, null);
+  const unquoted = priceDetails(metricSnapshot([quoted('No quote', 1, null)]));
+  assert.equal(unquoted.cents, null);
+  assert.equal(unquoted.topFive, null);
+  const zero = priceDetails(metricSnapshot([quoted('Zero quote', 1, 0)]));
+  assert.deepEqual([zero.topFive?.subtotalCents, zero.topFive?.percentage], [0, null]);
   const verified = priceDetails({ ...snapshot, price: { amount: 32.5, currency: 'USD', vendor: 'Verified vendor', asOf: at, basis: 'primary-selected-printings' } });
   assert.deepEqual([verified.cents, verified.pricedCopies, verified.partial, verified.reported, verified.source], [3250, 6, false, true, 'Verified vendor']);
   assert.deepEqual(verified.contributors, []);
+  assert.equal(verified.topFive, null);
+});
+
+test('price concentration ranks exact printing entries by copy cost in the selected market', () => {
+  const asOf = '2026-11-28T04:00:00.000Z';
+  const card = (name: string, collector: string, finish: NonNullable<Card['printing']>['finish'], quantity: number, tcg: number | null, ck: number | null): Card => ({
+    ...metricCard(name, quantity, '', 'Creature'),
+    printing: { set: 'tst', collector, finish },
+    ...(tcg === null ? {} : { priceUsd: { cents: tcg, asOf } }),
+    ...(ck === null ? {} : { cardKingdomPriceUsd: { cents: ck, asOf } }),
+  });
+  const snapshot = metricSnapshot([
+    card('Same card', '1', 'foil', 1, 900, 200),
+    card('Same card', '2', 'nonfoil', 4, 300, 100),
+    card('Etched card', '3', 'etched', 2, 350, 600),
+    card('Another card', '4', 'nonfoil', 3, 200, 150),
+    card('Foil card', '5', 'foil', 1, 500, 1000),
+    card('Cheapest copies', '6', 'nonfoil', 5, 80, 70),
+    card('No quote', '7', 'nonfoil', 2, null, null),
+    card('Card Kingdom only', '8', 'nonfoil', 2, null, 900),
+  ]);
+  const entries = (price: ReturnType<typeof priceDetails>) => price.topFive?.entries.map(({ card, totalCents }) => [card.printing?.collector, card.printing?.finish, totalCents]);
+  const tcg = priceDetails(snapshot, 'tcgplayer');
+  assert.deepEqual(entries(tcg), [['2', 'nonfoil', 1200], ['1', 'foil', 900], ['3', 'etched', 700], ['4', 'nonfoil', 600], ['5', 'foil', 500]]);
+  assert.deepEqual([tcg.topFive?.subtotalCents, tcg.topFive?.pricedSubtotalCents, tcg.topFive?.percentage], [3900, 4300, 3900 / 4300 * 100]);
+  assert.deepEqual([tcg.pricedCopies, tcg.totalCopies, tcg.partial], [16, 20, true]);
+
+  const kingdom = priceDetails(snapshot, 'card-kingdom');
+  assert.deepEqual(entries(kingdom), [['8', 'nonfoil', 1800], ['3', 'etched', 1200], ['5', 'foil', 1000], ['4', 'nonfoil', 450], ['2', 'nonfoil', 400]]);
+  assert.deepEqual([kingdom.topFive?.subtotalCents, kingdom.topFive?.pricedSubtotalCents, kingdom.topFive?.percentage], [4850, 5400, 4850 / 5400 * 100]);
+  assert.deepEqual([kingdom.pricedCopies, kingdom.totalCopies, kingdom.partial], [18, 20, true]);
 });
 
 test('mana averages weight copies, include actual land mana values, and exclude non-primary boards', () => {
