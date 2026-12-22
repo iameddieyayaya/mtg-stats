@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { login, loginMode, logout, sessionRole } from '@/lib/auth';
-import { parseOwnerExport } from '@/lib/owner-export';
+import { field, parseExportForm } from '@/lib/export-form';
 import { enrichCardMetadata } from '@/lib/card-metadata';
 import { saveScoringForm } from '@/lib/scoring-rules';
 import { favoriteDiscoveredDeck, importFavorites, isDeckId, parseDeckUrl, removeDeck, saveImport, saveMappings, saveProfile, saveSchedule, saveStrategy, setFavorite, setPaused, trackDeck } from '@/lib/store';
@@ -15,11 +15,6 @@ export async function setPriceMarket(value: string) {
   (await cookies()).set(PRICE_MARKET_COOKIE, priceMarketOf(value), {
     httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 365,
   });
-}
-
-function field(form: FormData, name: string): string {
-  const value = form.get(name);
-  return typeof value === 'string' ? value : '';
 }
 
 function feedback(path: string, kind: 'notice' | 'error', text: string): never {
@@ -43,20 +38,20 @@ export async function mutate(form: FormData): Promise<void> {
   if (op === 'login') {
     const key = field(form, 'key');
     if (key.length > 512 || !await login(key)) {
-      if (loginMode() === 'demo') feedback('/', 'error', 'Invalid demo password.');
-      redirect(`/?${new URLSearchParams({ signIn: '1', error: 'Invalid owner password.' })}`);
+      if (loginMode() === 'demo') feedback('/demo', 'error', 'Invalid demo password.');
+      redirect(`/demo?${new URLSearchParams({ signIn: '1', error: 'Invalid owner password.' })}`);
     }
-    redirect('/');
+    redirect('/demo');
   }
   if (op === 'logout') {
     await logout();
-    redirect('/');
+    redirect('/demo');
   }
-  if (await sessionRole() !== 'owner') redirect('/');
+  if (await sessionRole() !== 'owner') redirect('/demo');
 
   const id = field(form, 'id');
   const detail = op === 'strategy' || op === 'import' || (op === 'refresh' && field(form, 'detail') === 'yes');
-  const path = detail && isDeckId(id) ? `/decks/${id}` : '/';
+  const path = detail && isDeckId(id) ? `/decks/${id}` : '/demo';
   let message: string;
   let error = false;
   switch (op) {
@@ -149,13 +144,8 @@ export async function mutate(form: FormData): Promise<void> {
     }
     case 'import': {
       if (!isDeckId(id)) feedback(path, 'error', 'Invalid deck ID.');
-      const mode = field(form, 'mode');
-      if (mode !== 'public' && mode !== 'owner') feedback(path, 'error', 'Select an export format.');
-      const rawScope = field(form, 'scope');
-      const attested = mode === 'owner' && field(form, 'tagAttested') === 'on';
-      const tagScope = attested ? (rawScope === 'deck' || rawScope === 'global' || rawScope === 'mixed' ? rawScope : 'unknown') : null;
       let snapshot;
-      try { snapshot = parseOwnerExport({ name: field(form, 'name'), text: field(form, 'exportText'), mode, tagScope }); }
+      try { snapshot = parseExportForm(form); }
       catch (cause) { feedback(path, 'error', cause instanceof Error ? cause.message : 'Invalid export.'); }
       if (!await saveImport(id, await enrichCardMetadata(snapshot))) feedback(path, 'error', 'This deck is no longer tracked.');
       message = 'Export saved. It replaces the previous text export, not the approved feed snapshot.';
@@ -163,7 +153,7 @@ export async function mutate(form: FormData): Promise<void> {
     }
     default: feedback(path, 'error', 'Unknown action.');
   }
-  revalidatePath('/');
-  if (path !== '/') revalidatePath(path);
+  revalidatePath('/demo');
+  if (path !== '/demo') revalidatePath(path);
   feedback(path, error ? 'error' : 'notice', message);
 }

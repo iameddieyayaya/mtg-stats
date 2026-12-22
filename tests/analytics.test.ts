@@ -6,7 +6,9 @@ import { NextRequest } from 'next/server';
 import pg from 'pg';
 import { GET as exportEndpoint } from '../app/api/export/route';
 import { COLUMNS, DEFAULT_COLUMNS, ROLE_MANA_BUCKETS, analyticsRow, colorLeaders, comparisonBenchmark, comparisonModel, devotionDistribution, favoriteCardIndex, favoriteDeckOverlaps, favoriteRows, heatBand, manaDetails, metricStats, priceDetails, roleManaCurve, scoreFormula, sharedFavoriteCards, summarize, tagDetails } from '../lib/analytics';
+import { recommendedBracket } from '../lib/commander-bracket';
 import { comparisonCsv } from '../lib/comparison-csv';
+import { DEMO_DECKS } from '../lib/demo-fixtures';
 import { parseOwnerExport } from '../lib/owner-export';
 import { db } from '../lib/store';
 import { CARD_TYPES, COLORS, DEFAULT_MAPPINGS, DEFAULT_SCORING_RULES, DEVOTION_COLORS, SCORED_ROLES, TAG_COLUMNS, type Card, type Snapshot, type TrackedDeck } from '../lib/types';
@@ -184,7 +186,7 @@ test('deck overlap counts distinct identities, keeps unknown types, and excludes
 const cardTypeIds = ['typeCreature', 'typeSorcery', 'typeInstant', 'typeArtifact', 'typeEnchantment', 'typeLand'];
 
 test('verified metric columns replace the ambiguous sheet breakdown and spotlight tags', () => {
-  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'power', ...cardTypeIds, 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor']);
+  assert.deepEqual(DEFAULT_COLUMNS.map(column => column.id), ['name', 'identity', 'price', 'mvWithoutLands', 'power', 'bracket', ...cardTypeIds, 'Card Draw', 'Ramp', 'Removal', 'Protection', 'Win Cons', 'Plan', 'Flavor']);
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Devotion').map(column => column.id), DEVOTION_COLORS.map(color => `devotion${color}`));
   assert.deepEqual(COLUMNS.filter(column => column.group === 'Card Types').map(({ id, label }) => [id, label]), [
     ['typeCreature', 'Creatures'], ['typeSorcery', 'Sorceries'], ['typeInstant', 'Instants'],
@@ -685,6 +687,23 @@ test('filtering clears excluded selections but benchmarks all matching Favorites
   assert.equal(filtered.summary.mvWithLands, 1.5625);
 });
 
+const bracketFixture = (name: string) => ({ ...metricSnapshot([
+  metricCard('Forest', 98, '', 'Basic Land — Forest'),
+  metricCard('Ancient Tomb', 1, '', 'Land'),
+  metricCard('Goreclaw, Terror of Qal Sisma', 1, '{3}{G}', 'Legendary Creature — Bear', 'commander'),
+]), name });
+
+test('bracket adapter uses the active snapshot and does not aggregate the result', () => {
+  const complete = bracketFixture('Commander high-power');
+  const partial = comparisonDecks()[0].remoteSnapshot;
+  const decks = [tracked(complete), tracked(complete, partial), tracked(partial, complete), tracked(null)];
+  const rows = favoriteRows(decks, scoringSettings, 'tcgplayer', recommendedBracket);
+  assert.deepEqual(rows.map(row => row.values.bracket), [4, null, 4, null]);
+  assert.equal(comparisonModel(rows).summary.bracket, null);
+  assert.equal(comparisonModel(rows).benchmark.metrics.bracket, undefined);
+  assert.equal(favoriteRows(decks, scoringSettings)[0].values.bracket, null);
+});
+
 test('CSV defaults and explicit columns preserve formatting and partial price coverage', () => {
   const rows = favoriteRows(comparisonDecks(), scoringSettings);
   const filters = comparisonFilters;
@@ -697,7 +716,7 @@ test('CSV defaults and explicit columns preserve formatting and partial price co
     '',
   ].join('\r\n'));
   const [defaultHeader] = comparisonCsv(comparisonModel(rows)).split('\r\n');
-  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Estimated Power","Creatures","Sorceries","Instants","Artifacts","Enchantments","Lands","Draw","Ramp","Removal","Protection","Win Cons","Plan","Flavor"');
+  assert.equal(defaultHeader, '"Deck","Commander Color Identity","Deck Price (USD)","Avg. Mana Value (Without Lands)","Estimated Power","Commander Bracket","Creatures","Sorceries","Instants","Artifacts","Enchantments","Lands","Draw","Ramp","Removal","Protection","Win Cons","Plan","Flavor"');
   assert.equal(comparisonCsv(comparisonModel(rows, { filters, columnIds: ['price', 'mvWithLands', 'typeLand', 'syncStatus', 'devotionR'] })), [
     '"Deck","Sync Status","Deck Price (USD)","Avg. Mana Value (With Lands)","Lands","R Devotion"',
     '"In one","Synced","$3.75","1.00","0","3"',
@@ -742,17 +761,37 @@ test('dashboard export link preserves filtered deck IDs, columns, totals and cov
     filters: comparisonFilters, columnIds: [...DEFAULT_COLUMNS.map(column => column.id), 'mvWithLands', 'syncStatus', 'devotionR'],
   });
   const url = new URL(view.exportHref(), 'http://localhost');
-  const response = await exportEndpoint(new NextRequest(url));
+  const expires = String(Math.floor(Date.now() / 1000) + 3600);
+  const session = (mode: 'owner' | 'demo') => {
+    const mac = createHmac('sha256', key).update(`deck-ledger-${mode}-v1:${expires}`).digest('hex');
+    return { headers: { Cookie: `mtg_owner=${expires}.${mac}` } };
+  };
+  const response = await exportEndpoint(new NextRequest(url, session('owner')));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="deck-ledger-comparison.csv"');
   const csv = await response.text();
+  await pool.query('INSERT INTO tracked_decks (id, is_favorite, imported_snapshot) VALUES ($1, true, $2)', ['H'.repeat(22), bracketFixture('Commander high-power')]);
+  const defaultUrl = 'http://localhost/api/export';
+  const defaultResponse = await exportEndpoint(new NextRequest(defaultUrl, session('owner')));
+  assert.equal(defaultResponse.status, 200);
+  const [defaultHeader, ...defaultBody] = (await defaultResponse.text()).trimEnd().split('\r\n').map(line => line.split(','));
+  const bracketIndex = defaultHeader.indexOf('"Commander Bracket"');
+  assert.ok(bracketIndex > 0);
+  assert.equal(defaultBody.find(row => row[0] === '"Commander high-power"')?.[bracketIndex], '"4"');
+  assert.equal(defaultBody.find(row => row[0] === '"In one"')?.[bracketIndex], '"Unavailable"');
+  assert.equal(defaultBody.at(-1)?.[bracketIndex], '"Unavailable"');
+  const publicResponse = await exportEndpoint(new NextRequest(defaultUrl));
+  assert.equal(publicResponse.status, 200);
+  const publicCsv = await publicResponse.text();
+  for (const deck of DEMO_DECKS) assert.ok(publicCsv.includes(`"${deck.displayName}"`));
+  for (const name of ['Commander high-power', 'In one']) assert.ok(!publicCsv.includes(`"${name}"`));
+  const privateFilter = await exportEndpoint(new NextRequest(`${defaultUrl}?search=Commander%20high-power`));
+  assert.ok(!(await privateFilter.text()).includes('Commander high-power'));
   process.env.DEMO_OWNER_PASSWORD = 'test-only-demo-password';
   assert.equal((await exportEndpoint(new NextRequest(url))).status, 401);
-  const expires = String(Math.floor(Date.now() / 1000) + 3600);
-  const mac = createHmac('sha256', key).update(`deck-ledger-demo-v1:${expires}`).digest('hex');
-  const demo = await exportEndpoint(new NextRequest(url, { headers: { Cookie: `mtg_owner=${expires}.${mac}` } }));
+  const demo = await exportEndpoint(new NextRequest(defaultUrl, session('demo')));
   assert.equal(demo.status, 200);
-  assert.equal(await demo.text(), csv);
+  assert.equal(await demo.text(), publicCsv);
 
   // Fixtures use single-line cells. The CSV publishes names, so map them back to fixture IDs.
   const [header, ...body] = csv.trimEnd().split('\r\n')

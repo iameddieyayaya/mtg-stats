@@ -97,7 +97,7 @@ export async function importFavorites(value: string) {
   return { requested: ids.length, changed: result.rowCount ?? 0 };
 }
 
-export async function reconcileFavorites(client: pg.PoolClient, decks: DeckSummary[]) {
+export async function reconcileFavorites(client: Pick<pg.PoolClient, 'query'>, decks: DeckSummary[]) {
   const { rows: [counts] } = await client.query<{ added: number; removed: number }>(`WITH
     incoming AS MATERIALIZED (SELECT id, name FROM jsonb_to_recordset($1::jsonb) AS deck(id text, name text)),
     favorited AS (

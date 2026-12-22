@@ -15,6 +15,7 @@ const deckBoard = z.object({ count: z.number().int().nonnegative().max(100_000),
 const deckSchema = z.object({
   publicId: deckId,
   name: text,
+  format: z.unknown().optional(),
   visibility: z.enum(['public', 'unlisted']),
   createdByUser: owner,
   boards: z.object({
@@ -28,9 +29,22 @@ const deckSchema = z.object({
   colorIdentity: z.array(z.enum(COLORS)).max(COLORS.length).nullish(),
 });
 const tagMapSchema = z.record(z.string().min(1).max(500), z.array(text).max(200));
-const listingDeck = z.object({ publicId: deckId, name: text, visibility: z.string(), createdByUser: owner, format: text });
+export type AccountInventoryDeck = DeckSummary & { revision: string | null };
+export interface AccountInventoryPage {
+  decks: AccountInventoryDeck[];
+  observedIds: string[];
+  totalPages: number;
+  totalResults: number;
+}
+
+const modificationTimestamp = z.iso.datetime({ offset: true });
+const listingDeck = z.object({
+  publicId: deckId, name: text, visibility: z.string(), createdByUser: owner, format: text,
+  lastUpdatedAt: z.unknown().optional(), updatedAt: z.unknown().optional(),
+});
 const pageSchema = z.object({
   pageNumber: z.number().int().positive(),
+  pageSize: z.literal(LIST_PAGE_SIZE),
   totalPages: z.number().int().min(0).max(MAX_LIST_PAGES),
   totalResults: z.number().int().min(0).max(LIST_PAGE_SIZE * MAX_LIST_PAGES),
   data: z.array(listingDeck).max(LIST_PAGE_SIZE),
@@ -38,6 +52,7 @@ const pageSchema = z.object({
 const favoritesSchema = pageSchema.extend({
   pageNumber: z.literal(1),
   pageSize: z.literal(FAVORITES_PAGE_SIZE),
+  totalPages: z.number().int().min(0).max(Math.ceil(LIST_PAGE_SIZE * MAX_LIST_PAGES / FAVORITES_PAGE_SIZE)),
   data: z.array(listingDeck).max(FAVORITES_PAGE_SIZE),
   pinned: z.array(listingDeck).max(100),
 });
@@ -119,28 +134,39 @@ export function normalizeMoxfieldFavorites(raw: unknown, profile: string): DeckS
   return decks;
 }
 
-export function normalizeMoxfieldPage(raw: unknown, profile: string, page: number) {
+export function normalizeMoxfieldPage(raw: unknown, profile: string, page: number): AccountInventoryPage {
   const result = pageSchema.safeParse(raw);
   if (!result.success) throw new Error('Moxfield returned an invalid public listing.');
   const value = result.data;
   const expectedPages = Math.ceil(value.totalResults / LIST_PAGE_SIZE);
   const expectedLength = Math.max(0, Math.min(LIST_PAGE_SIZE, value.totalResults - (page - 1) * LIST_PAGE_SIZE));
-  if (value.pageNumber !== page || (value.totalPages !== expectedPages && !(expectedPages === 0 && value.totalPages === 1)) || value.data.length !== expectedLength) {
+  if (!Number.isInteger(page) || page < 1 || page > Math.max(1, value.totalPages) || value.pageNumber !== page || (value.totalPages !== expectedPages && !(expectedPages === 0 && value.totalPages === 1)) || value.data.length !== expectedLength) {
     throw new Error('Moxfield listing pagination changed during discovery.');
   }
-  const decks: DeckSummary[] = value.data
+  const observedIds = value.data.map(deck => deck.publicId);
+  if (new Set(observedIds).size !== observedIds.length) throw new Error('Moxfield returned duplicate public listing IDs.');
+  const decks: AccountInventoryDeck[] = value.data
     .filter(deck => isOwnedPublicDeck(deck, profile))
-    .map(deck => ({ id: deck.publicId, name: deck.name }));
-  return { decks, observedIds: value.data.map(deck => deck.publicId), totalPages: value.totalPages, totalResults: value.totalResults };
+    .map(deck => {
+      // First-party lastUpdatedAt, or updatedAt, must be an actual RFC 3339 timestamp.
+      // Missing/malformed markers stay null; discovery time is never a deck revision.
+      const timestamp = [deck.lastUpdatedAt, deck.updatedAt]
+        .map(value => modificationTimestamp.safeParse(value))
+        .find(result => result.success);
+      return { id: deck.publicId, name: deck.name, revision: timestamp?.success ? new Date(timestamp.data).toISOString() : null };
+    });
+  return { decks, observedIds, totalPages: value.totalPages, totalResults: value.totalResults };
 }
 
-export function normalizeMoxfieldDeck(raw: unknown, id: string, profile: string): Snapshot {
+export function normalizeMoxfieldDeck(raw: unknown, id: string, profile: string, publicOnly = false): Snapshot {
   const result = deckSchema.safeParse(raw);
   if (!result.success) throw new Error('Moxfield returned an invalid deck snapshot.');
   const deck = result.data;
   if (deck.publicId !== id || !moxfieldMatchesProfile(deck.createdByUser.userName, profile)) {
     throw new Error('This deck does not belong to the Moxfield account authorized for direct refresh.');
   }
+  if (publicOnly && deck.visibility !== 'public') throw new Error('Moxfield account sync requires a public deck.');
+  if (publicOnly && typeof deck.format === 'string' && deck.format.trim().toLowerCase() === 'package') throw new Error('Moxfield account sync excludes packages.');
   const tagMap = tagMapSchema.safeParse(deck.authorTags);
   const cards: Card[] = [];
   const completeBoards: Snapshot['completeBoards'] = [];
@@ -166,8 +192,10 @@ export function normalizeMoxfieldDeck(raw: unknown, id: string, profile: string)
     }
     if (copies !== source.count) throw new Error('Moxfield returned an incomplete deck board.');
   }
+  const format = typeof deck.format === 'string' ? deck.format.trim() : '';
   return {
     name: deck.name, cards, completeBoards, tagScope: tagMap.success ? 'deck' : null,
+    ...(format && format.length <= 100 ? { format: format.toLowerCase() } : {}),
     colorIdentity: deck.colorIdentity ?? null, price: null, averageManaValue: null, strategy: null,
   };
 }

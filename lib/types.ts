@@ -61,6 +61,8 @@ export type Card = {
   manaCost?: string | null;
   manaValue?: number | null;
   typeLine?: string | null;
+  // A modal double-faced card can be played as a land without changing its front-face type.
+  modalLand?: boolean;
   thumbnailUrl?: string;
   // USD quote for this printing. A nonfoil fallback can price a foil copy. An unlabeled vendor is Scryfall.
   priceUsd?: UnitPrice & { vendor?: (typeof MOXFIELD_PRICE_VENDORS)[number] };
@@ -68,6 +70,7 @@ export type Card = {
 };
 export type Snapshot = {
   name: string;
+  format?: string;
   cards: Card[];
   // Only boards the source confirms complete, including explicit empty boards.
   completeBoards: Board[];

@@ -1,9 +1,8 @@
-import { setTimeout as delay } from 'node:timers/promises';
-import type { PoolClient } from 'pg';
 import { enrichCardMetadata } from './card-metadata';
 import { db, reconcileFavorites } from './store';
 import { fetchDeck, fetchFavorites, fetchProfile, SourceError, sourceStatus } from './source';
 import type { Card } from './types';
+import { recordBackoff, reserveRequest, withMoxfieldSyncLock } from './upstream-sync';
 
 type Mode = 'scheduled' | 'all' | 'deck' | 'discover';
 export type SyncResult = {
@@ -13,26 +12,6 @@ export type SyncResult = {
   discovered: boolean;
   favorites?: { added: number; removed: number };
 };
-const LOCK_ID = 542801;
-const LOCK_SCOPE = 1;
-
-async function reserveRequest(client: PoolClient) {
-  const { rows: [state] } = await client.query<{ wait_ms: number; blocked: boolean }>(`SELECT
-    greatest(0, extract(epoch FROM (upstream_next_request_at - clock_timestamp())) * 1000)::integer AS wait_ms,
-    coalesce(upstream_blocked_until > clock_timestamp(), false) AS blocked FROM dashboard_settings`);
-  if (state.blocked) return false;
-  if (state.wait_ms > 0) await delay(state.wait_ms);
-  const configured = Number(process.env.MOXFIELD_MIN_REQUEST_INTERVAL_MS);
-  const spacing = Number.isSafeInteger(configured) && configured >= 100 && configured <= 60_000 ? configured : 1500;
-  await client.query(`UPDATE dashboard_settings SET upstream_next_request_at = clock_timestamp() + $1 * interval '1 millisecond'`, [spacing]);
-  return true;
-}
-
-async function recordBackoff(client: PoolClient, error: unknown) {
-  if (!(error instanceof SourceError) || !error.retryAt) return false;
-  await client.query('UPDATE dashboard_settings SET upstream_blocked_until = greatest(upstream_blocked_until, $1)', [error.retryAt]);
-  return true;
-}
 
 export async function runSync(mode: Mode, id?: string): Promise<SyncResult> {
   const result: SyncResult = { status: 'idle', refreshed: 0, failed: 0, discovered: false };
@@ -44,13 +23,7 @@ export async function runSync(mode: Mode, id?: string): Promise<SyncResult> {
   const needsDiscovery = mode === 'scheduled' || mode === 'discover';
   if (!needsDecks && !needsDiscovery) return { ...result, status: 'disabled' };
 
-  const client = await db().connect();
-  let locked = false;
-  let broken = false;
-  try {
-    const lock = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1, $2) AS locked', [LOCK_ID, LOCK_SCOPE]);
-    locked = lock.rows[0].locked;
-    if (!locked) return { ...result, status: 'busy' };
+  return await withMoxfieldSyncLock<SyncResult>(async client => {
     const { rows: [settings] } = await client.query<{
       profile: string; profile_token: string; scheduled: boolean; discovery_due: boolean; favorites_due: boolean;
     }>(`SELECT profile, profile_token, scheduled,
@@ -124,11 +97,5 @@ export async function runSync(mode: Mode, id?: string): Promise<SyncResult> {
     }
     result.status = 'done';
     return result;
-  } finally {
-    if (locked) {
-      try { await client.query('SELECT pg_advisory_unlock($1, $2)', [LOCK_ID, LOCK_SCOPE]); }
-      catch { broken = true; }
-    }
-    client.release(broken);
-  }
+  }) ?? { ...result, status: 'busy' };
 }

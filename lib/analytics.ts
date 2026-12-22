@@ -1,4 +1,4 @@
-import { BOARD_NAMES, BOARDS, CARD_KINGDOM_PRICE_VENDOR, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type PriceMarket, type ScoredRole, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
+import { BOARD_NAMES, BOARDS, CARD_KINGDOM_PRICE_VENDOR, CARD_TYPES, COLORS, COUNT_ROLES, DEVOTION_COLORS, SCORED_ROLES, SCORE_LABELS, TAG_COLUMNS, deckLabel, isScoredRole, normalizeTag, type Card, type ManaColor, type PriceMarket, type ScoredRole, type Settings, type Snapshot, type TagColumn, type TrackedDeck, type WeightedTag } from './types';
 import { normalizePrintingName, primaryCards } from './snapshot';
 
 type Value = string | number | null;
@@ -28,6 +28,7 @@ export const COLUMNS: Column[] = [
   { id: 'mvWithoutLands', label: 'Avg. Mana Value (Without Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean' },
   { id: 'mvWithLands', label: 'Avg. Mana Value (With Lands)', group: 'Deck Info', numeric: true, aggregate: 'mean', optional: true },
   { id: 'power', label: 'Estimated Power', group: 'Deck Info', numeric: true, aggregate: 'median' },
+  { id: 'bracket', label: 'Commander Bracket', group: 'Deck Info', numeric: true },
   { id: 'strategy', label: 'Strategy', group: 'Deck Info', optional: true },
   ...BOARDS.filter(board => board !== 'decklist').map(id => ({ id, label: BOARD_NAMES[id], group: 'Deck Info' as const, numeric: true, aggregate: 'median' as const, optional: true })),
   ...['Rank', 'Uniqueness'].map(label => ({ id: label.toLowerCase(), label, group: 'Deck Info' as const, numeric: true, optional: true })),
@@ -117,7 +118,7 @@ function primaryMetrics(cards: Card[] | null) {
     }
     if (words && validQuantity) {
       for (const type of CARD_TYPES) {
-        if (words.has(type)) types[`type${type}`] += card.quantity;
+        if (words.has(type) || (type === 'Land' && card.modalLand === true)) types[`type${type}`] += card.quantity;
       }
     }
   }
@@ -314,7 +315,7 @@ export function analyticsRow(deck: TrackedDeck, settings: TagSettings, market: P
     mvWithLands: metrics.mana.withLands.average,
     mvWithoutLands: metrics.mana.withoutLands.average,
     deckCopies: metrics.mana.withLands.copies,
-    power: null, uniqueness: null,
+    power: null, bracket: null, uniqueness: null,
     ...metrics.values,
   };
   for (const board of BOARDS) {
@@ -326,16 +327,19 @@ export function analyticsRow(deck: TrackedDeck, settings: TagSettings, market: P
   return { id: deck.id, values, colorIdentity, syncStatus, curve: metrics.mana.withoutLands.curve, pricing: { pricedCopies, totalCopies, partial } };
 }
 
-export function favoriteRows(decks: TrackedDeck[], settings: TagSettings, market: PriceMarket = 'tcgplayer') {
+export type DeckComparisonScope = 'favorites' | 'all';
+
+export function favoriteRows(decks: TrackedDeck[], settings: TagSettings, market: PriceMarket = 'tcgplayer', bracketFor?: (snapshot: Snapshot | null) => number | null, scope: DeckComparisonScope = 'favorites') {
   const rows: AnalyticsRow[] = [];
   let manaTotal = 0;
   let manaKnown = 0;
   for (const deck of decks) {
-    if (!deck.isFavorite) continue;
+    if (scope === 'favorites' && !deck.isFavorite) continue;
     const row = analyticsRow(deck, settings, market);
+    if (bracketFor) row.values.bracket = bracketFor(activeSnapshot(deck));
     rows.push(row);
     const mv = row.values.mvWithoutLands;
-    if (typeof mv === 'number') {
+    if (deck.isFavorite && typeof mv === 'number') {
       manaTotal += mv;
       manaKnown++;
     }
@@ -356,13 +360,13 @@ export function favoriteRows(decks: TrackedDeck[], settings: TagSettings, market
   return rows;
 }
 
-export function favoriteCardIndex(decks: readonly TrackedDeck[]): FavoriteCardIndex {
+export function favoriteCardIndex(decks: readonly TrackedDeck[], scope: DeckComparisonScope = 'favorites'): FavoriteCardIndex {
   const byName = new Map<string, FavoriteIdentity>();
   const primaryDeckIds: string[] = [];
   const completeDeckIds: string[] = [];
   const seenDeckIds = new Set<string>();
   for (const deck of decks) {
-    if (!deck.isFavorite || seenDeckIds.has(deck.id)) continue;
+    if ((scope === 'favorites' && !deck.isFavorite) || seenDeckIds.has(deck.id)) continue;
     seenDeckIds.add(deck.id);
     const snapshot = activeSnapshot(deck);
     const cards = snapshot && primaryCards(snapshot);
@@ -391,6 +395,16 @@ export function favoriteCardIndex(decks: readonly TrackedDeck[]): FavoriteCardIn
   }
   const cards = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
   return { cards, primaryDeckIds, completeDeckIds };
+}
+
+export function dashboardAnalytics(decks: TrackedDeck[], settings: TagSettings, market: PriceMarket, bracketFor?: (snapshot: Snapshot | null) => number | null, scope: DeckComparisonScope = 'favorites') {
+  return {
+    rows: favoriteRows(decks, settings, market, bracketFor, scope),
+    favoriteCards: favoriteCardIndex(decks, scope),
+    roleManaByDeck: Object.fromEntries(decks.filter(deck => scope === 'all' || deck.isFavorite).map(deck => [
+      deck.id, Object.fromEntries(SCORED_ROLES.map(role => [role, roleManaCurve(deck, settings, role)])),
+    ])),
+  };
 }
 
 export function sharedFavoriteCards(index: FavoriteCardIndex, rows: readonly Pick<AnalyticsRow, 'id'>[]): SharedFavoriteCards {
@@ -565,14 +579,14 @@ export function comparisonModel(favorites: AnalyticsRow[], request: ComparisonRe
       // Preserve the state reference when no checked deck needs pruning.
       return ids.every(matches) ? ids : ids.filter(matches);
     },
-    exportHref() {
+    exportHref(base: '/api/export' | '/api/dashboard/export' = '/api/export') {
       const query = new URLSearchParams();
       for (const key of comparisonFilterKeys) {
         const value = filters?.[key];
         if (value !== undefined) query.set(key, value);
       }
       for (const { id } of columns) query.append('column', id);
-      return `/api/export?${query}`;
+      return `${base}?${query}`;
     },
   };
 }

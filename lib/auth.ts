@@ -60,3 +60,8 @@ export function isScheduler(authorization: string | null) {
   const hostKey = configuredSecret('SYNC_CRON_KEY');
   return hostKey !== null && equal(token, hostKey);
 }
+
+export function isCronScheduler(authorization: string | null) {
+  const key = configuredSecret('CRON_SECRET');
+  return Boolean(key && authorization?.startsWith('Bearer ') && equal(authorization.slice(7), key));
+}

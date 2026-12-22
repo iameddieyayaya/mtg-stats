@@ -11,9 +11,9 @@ const REQUEST_TIMEOUT_MS = 10_000;
 let queue: Promise<unknown> = Promise.resolve();
 let lastRequestAt = 0;
 
-type Dependencies = { fetch?: typeof fetch; wait?: (ms: number) => Promise<void>; cachedCards?: readonly Card[]; now?: () => Date };
+type Dependencies = { fetch?: typeof fetch; wait?: (ms: number) => Promise<void>; cachedCards?: readonly Card[]; now?: () => Date; maxLookups?: number };
 type RecordValue = Record<string, unknown>;
-type Metadata = { manaCost?: string; typeLine?: string; manaValue?: number };
+type Metadata = { manaCost?: string; typeLine?: string; manaValue?: number; modalLand?: boolean };
 const record = (value: unknown): value is RecordValue => typeof value === 'object' && value !== null && !Array.isArray(value);
 const typeLine = (value: unknown): string | undefined => typeof value === 'string' && value.trim() && value.length <= 500 ? value : undefined;
 // Empty is a known absence of mana cost, distinct from missing/null metadata.
@@ -42,10 +42,26 @@ export function canonicalCardMetadata(card: RecordValue, selectedName?: string):
   // Never derive mana value from mana symbols or rules text.
   const frontLayouts = ['transform', 'modal_dfc', 'flip', 'double_faced_token', 'adventure', 'meld', 'prepare'];
   const mergedLayouts = ['split', 'aftermath', 'room'];
-  if (frontLayouts.includes(String(card.layout)) && faces.length) {
-    return { manaCost: manaCost(faces[0].mana_cost) ?? manaCost(card.mana_cost), typeLine: typeLine(faces[0].type_line) ?? typeLine(card.type_line), manaValue };
+  const combinedType = typeLine(card.type_line);
+  if (frontLayouts.includes(String(card.layout))) {
+    const [front, back] = combinedType?.split(' // ', 2) ?? [];
+    let modalLand = card.layout !== 'modal_dfc' ? false : undefined;
+    if (card.layout === 'modal_dfc') {
+      const backType = typeLine(faces[1]?.type_line) ?? back;
+      if (backType) modalLand = /(?:^|\s)Land(?:\s|$)/.test(backType.split('—', 1)[0]);
+    }
+    return {
+      manaCost: manaCost(faces[0]?.mana_cost) ?? manaCost(card.mana_cost),
+      typeLine: typeLine(faces[0]?.type_line) ?? front,
+      manaValue,
+      ...(modalLand === undefined ? {} : { modalLand }),
+    };
   }
-  const result: Metadata = { manaCost: manaCost(card.mana_cost), typeLine: typeLine(card.type_line), manaValue };
+  const result: Metadata = { manaCost: manaCost(card.mana_cost), typeLine: combinedType, manaValue };
+  if ((card.layout === 'normal' || mergedLayouts.includes(String(card.layout)))
+    && ((typeof card.name === 'string' && card.name.includes('/')) || faces.length > 1)) {
+    result.modalLand = false;
+  }
   if (mergedLayouts.includes(String(card.layout)) && faces.length > 1) {
     const costs = faces.map(face => manaCost(face.mana_cost));
     const types = faces.map(face => typeLine(face.type_line));
@@ -133,28 +149,34 @@ export async function enrichCardMetadata(snapshot: Snapshot, dependencies: Depen
   }
   let changed = false;
   const withCached = cached.size === 0 ? snapshot.cards : snapshot.cards.map(card => {
-    if (!card.printing || (completeMetadata(card) && card.thumbnailUrl)) return card;
+    if (!card.printing || (completeMetadata(card) && card.thumbnailUrl && (card.modalLand !== undefined || !card.name.includes('/')))) return card;
     const previous = cached.get(key(card.printing.set, card.printing.collector));
     if (!previous || normalizeName(card.name) !== normalizeName(previous.name)) return card;
     const manaCost = card.manaCost ?? previous.manaCost;
     const typeLine = card.typeLine ?? previous.typeLine;
     const manaValue = card.manaValue ?? previous.manaValue;
     const thumbnailUrl = card.thumbnailUrl ?? previous.thumbnailUrl;
-    if (manaCost === card.manaCost && typeLine === card.typeLine && manaValue === card.manaValue && thumbnailUrl === card.thumbnailUrl) return card;
+    const modalLand = card.modalLand ?? previous.modalLand;
+    if (manaCost === card.manaCost && typeLine === card.typeLine && manaValue === card.manaValue && thumbnailUrl === card.thumbnailUrl && modalLand === card.modalLand) return card;
     changed = true;
-    return { ...card, manaCost, typeLine, manaValue, ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }) };
+    return { ...card, manaCost, typeLine, manaValue, ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }),
+      ...(modalLand === undefined ? {} : { modalLand }) };
   });
   const primary = new Set(primaryCards({ ...snapshot, cards: withCached }) ?? []);
   const needsPrice = (card: Card) => primary.has(card) && card.printing?.finish != null
     && (card.priceUsd === undefined || card.priceUsd.fallbackFinish === 'nonfoil');
   const needsThumbnail = (card: Card) => primary.has(card) && card.thumbnailUrl === undefined;
+  // Older snapshots already have front-face types. Recheck primary multi-face printings whose land option wasn't saved.
+  const needsLandFace = (card: Card) => primary.has(card) && card.modalLand === undefined && card.name.includes('/');
   const identifiers = new Map<string, { set: string; collector_number: string }>();
   for (const card of withCached) {
-    if (completeMetadata(card) && !needsPrice(card) && !needsThumbnail(card)) continue;
+    if (completeMetadata(card) && !needsPrice(card) && !needsThumbnail(card) && !needsLandFace(card)) continue;
     const printing = card.printing;
     if (!printing || !printing.set.trim() || !printing.collector.trim()) continue;
     const set = printing.set.toLowerCase();
-    identifiers.set(key(set, printing.collector), { set, collector_number: printing.collector });
+    const id = key(set, printing.collector);
+    if (dependencies.maxLookups !== undefined && identifiers.size >= dependencies.maxLookups && !identifiers.has(id)) continue;
+    identifiers.set(id, { set, collector_number: printing.collector });
   }
   if (!identifiers.size) return changed ? { ...snapshot, cards: withCached } : snapshot;
   const requested = [...identifiers.values()];
@@ -181,7 +203,7 @@ export async function enrichCardMetadata(snapshot: Snapshot, dependencies: Depen
     }
   }
   const cards = withCached.map(card => {
-    if (!card.printing || (completeMetadata(card) && !needsPrice(card) && !needsThumbnail(card))) return card;
+    if (!card.printing || (completeMetadata(card) && !needsPrice(card) && !needsThumbnail(card) && !needsLandFace(card))) return card;
     const retrieved = found.get(key(card.printing.set, card.printing.collector));
     if (!retrieved || !matchesName(card, retrieved.card)) return card;
     const metadata = canonicalCardMetadata(retrieved.card, card.name);
@@ -190,11 +212,13 @@ export async function enrichCardMetadata(snapshot: Snapshot, dependencies: Depen
     if ((card.manaCost != null || metadata.manaCost === undefined)
         && (card.typeLine != null || metadata.typeLine === undefined)
         && (card.manaValue != null || metadata.manaValue === undefined)
+        && (card.modalLand !== undefined || metadata.modalLand === undefined)
         && priceUsd === undefined && thumbnailUrl === undefined) return card;
     changed = true;
     return {
       ...card, manaCost: card.manaCost ?? metadata.manaCost,
       typeLine: card.typeLine ?? metadata.typeLine, manaValue: card.manaValue ?? metadata.manaValue,
+      ...(card.modalLand === undefined && metadata.modalLand !== undefined ? { modalLand: metadata.modalLand } : {}),
       ...(priceUsd === undefined ? {} : { priceUsd }),
       ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }),
     };

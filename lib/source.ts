@@ -1,7 +1,9 @@
 import { z } from 'zod';
-import { directMoxfieldProfile, moxfieldDeckUrl, moxfieldFavoritesUrl, moxfieldListingUrl, moxfieldMatchesProfile, normalizeMoxfieldDeck, normalizeMoxfieldFavorites, normalizeMoxfieldPage } from './moxfield';
+import { directMoxfieldProfile, moxfieldDeckUrl, moxfieldFavoritesUrl, moxfieldListingUrl, moxfieldMatchesProfile, normalizeMoxfieldDeck, normalizeMoxfieldFavorites, normalizeMoxfieldPage, type AccountInventoryPage } from './moxfield';
 import { BOARDS, COLORS, MOXFIELD_PRICE_VENDORS, PROFILE, type DeckSummary, type Snapshot, type SourceStatus } from './types';
 import { isScryfallThumbnail, printingRowKey } from './snapshot';
+
+export type { AccountInventoryDeck, AccountInventoryPage } from './moxfield';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_QUANTITY = 100_000;
@@ -14,6 +16,7 @@ const unitPriceSchema = z.object({
 }).strict();
 const snapshotSchema = z.object({
   name: text,
+  format: z.string().trim().min(1).max(100).toLowerCase().optional(),
   cards: z.array(z.object({
     board,
     name: text,
@@ -27,6 +30,7 @@ const snapshotSchema = z.object({
     manaCost: z.string().max(500).regex(/^(?:(?:\{[A-Z0-9+∞-]+(?:\/[A-Z0-9+-]+)*\})+(?: \/\/ (?:\{[A-Z0-9+∞-]+(?:\/[A-Z0-9+-]+)*\})+)*)?$/u).nullable().optional(),
     manaValue: z.number().finite().nonnegative().nullable().optional(),
     typeLine: text.nullable().optional(),
+    modalLand: z.boolean().optional(),
     thumbnailUrl: z.string().refine(isScryfallThumbnail).optional(),
     priceUsd: unitPriceSchema.extend({ vendor: z.enum(MOXFIELD_PRICE_VENDORS).optional() }).optional(),
     cardKingdomPriceUsd: unitPriceSchema.optional(),
@@ -162,6 +166,10 @@ export async function fetchDeck(id: string): Promise<Snapshot> {
   } else {
     throw new SourceError('No approved deck source is configured.');
   }
+  return validateSnapshot(raw);
+}
+
+function validateSnapshot(raw: unknown): Snapshot {
   const parsed = snapshotSchema.safeParse(raw);
   if (!parsed.success) throw new SourceError('Approved deck response does not match the required snapshot format.');
   const snapshot = parsed.data;
@@ -201,6 +209,36 @@ export async function fetchFavorites(): Promise<DeckSummary[]> {
   catch (error) { throw new SourceError(error instanceof Error ? error.message : 'Moxfield Favorites could not be read.'); }
 }
 
+function validateAccountProfile(profile: string): string {
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(profile) || !/[A-Za-z0-9]/.test(profile)) throw new SourceError('Moxfield profile is invalid.');
+  return profile;
+}
+
+export async function fetchAccountInventoryPage(profile: string, page: number): Promise<AccountInventoryPage> {
+  validateAccountProfile(profile);
+  if (!Number.isInteger(page) || page < 1 || page > 100) throw new SourceError('Moxfield listing page is invalid.');
+  const raw = await request(moxfieldListingUrl(profile, page), true);
+  try { return normalizeMoxfieldPage(raw, profile, page); }
+  catch (error) { throw new SourceError(error instanceof Error ? error.message : 'Moxfield listing could not be normalized.'); }
+}
+
+export async function fetchAccountFavorites(profile: string): Promise<DeckSummary[]> {
+  validateAccountProfile(profile);
+  const raw = await request(moxfieldFavoritesUrl(profile), true);
+  try { return normalizeMoxfieldFavorites(raw, profile); }
+  catch (error) { throw new SourceError(error instanceof Error ? error.message : 'Moxfield Favorites could not be read.'); }
+}
+
+export async function fetchAccountDeck(profile: string, id: string): Promise<Snapshot> {
+  validateAccountProfile(profile);
+  if (!idSchema.safeParse(id).success) throw new SourceError('Deck ID is invalid.');
+  const raw = await request(moxfieldDeckUrl(id), true);
+  let snapshot: Snapshot;
+  try { snapshot = normalizeMoxfieldDeck(raw, id, profile, true); }
+  catch (error) { throw new SourceError(error instanceof Error ? error.message : 'Moxfield deck could not be normalized.'); }
+  return validateSnapshot(snapshot);
+}
+
 export async function fetchProfile(profile = PROFILE, beforeNextPage?: () => Promise<void>): Promise<DeckSummary[]> {
   const approved = directMoxfieldProfile();
   if (!configuredUrl('profile', profile) && approved && moxfieldMatchesProfile(approved, profile)) {
@@ -224,7 +262,7 @@ export async function fetchProfile(profile = PROFILE, beforeNextPage?: () => Pro
           throw new Error('Moxfield listing changed during discovery; previous listings were retained.');
         }
         for (const id of listing.observedIds) observed.add(id);
-        decks.push(...listing.decks);
+        decks.push(...listing.decks.map(({ id, name }) => ({ id, name })));
       } catch (error) {
         throw new SourceError(error instanceof Error ? error.message : 'Moxfield listing could not be normalized.');
       }

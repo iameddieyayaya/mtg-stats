@@ -61,3 +61,21 @@
 .pricePanel td { vertical-align: top; }
 .pricePanel th:nth-last-child(-n+2), .pricePanel td:nth-last-child(-n+2) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+
+.powerReport ul { margin: 6px 0 10px; padding-inline-start: 20px; }
+.powerReport li { margin-block: 4px; overflow-wrap: anywhere; }
+.powerReport .grid > :only-child { grid-column: 1 / -1; }
+.powerReport .averages dd { overflow-wrap: anywhere; }
+
+.publicPage { max-width: 58rem; }
+.guide { display: grid; gap: 10px; }
+.guide .heading { margin-block: 8px; }
+.guide p + p { margin-top: 8px; }
+.guide table { width: 100%; border-collapse: collapse; text-align: left; }
+.guide th, .guide td { padding: 7px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.guide th[scope='row'] { width: 42%; }
+.guide thead th { color: var(--accent); }
+.guide th small { display: block; color: var(--muted); font-weight: 500; }
+.guide ul, .guide ol { margin: 7px 0; padding-inline-start: 20px; }
+.guide li + li { margin-top: 4px; }
+.guide pre { margin: 8px 0; padding: 10px; background: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }

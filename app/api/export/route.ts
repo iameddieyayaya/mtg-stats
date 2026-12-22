@@ -1,20 +1,13 @@
 import type { NextRequest } from 'next/server';
-import { comparisonModel, favoriteRows } from '@/lib/analytics';
-import { comparisonCsv } from '@/lib/comparison-csv';
+import { favoriteExportResponse } from '@/lib/favorite-export';
 import { loginMode, sessionRole } from '@/lib/auth';
+import { DEMO_DECKS, DEMO_SETTINGS } from '@/lib/demo-fixtures';
 import { getSettings, listTracked } from '@/lib/store';
-import { PRICE_MARKET_COOKIE, priceMarketOf } from '@/lib/types';
 
 export async function GET(request: NextRequest) {
-  if (loginMode() === 'demo' && !await sessionRole(request)) return new Response('Unauthorized', { status: 401 });
+  const role = await sessionRole(request);
+  if (loginMode() === 'demo' && !role) return new Response('Unauthorized', { status: 401 });
+  if (role !== 'owner') return favoriteExportResponse(request, DEMO_DECKS, DEMO_SETTINGS);
   const [decks, { settings }] = await Promise.all([listTracked(), getSettings()]);
-  const market = priceMarketOf(request.cookies.get(PRICE_MARKET_COOKIE)?.value);
-  const model = comparisonModel(favoriteRows(decks, settings, market), request.nextUrl.searchParams);
-  return new Response(comparisonCsv(model), {
-    headers: {
-      'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="deck-ledger-comparison.csv"',
-      'Cache-Control': 'private, no-store',
-    },
-  });
+  return favoriteExportResponse(request, decks, settings);
 }

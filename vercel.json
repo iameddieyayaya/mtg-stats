@@ -5,6 +5,16 @@
       "schedule": "0 9 * * 1",
       "path": "/api/sync/scheduled",
       "requestMethod": "POST"
+    },
+    "moxfield-account-sync": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/sync/scheduled/accounts",
+      "requestMethod": "POST"
+    },
+    "deck-analyzers": {
+      "schedule": "0 13 * * *",
+      "path": "/api/cron/analyzers",
+      "requestMethod": "POST"
     }
   }
 }

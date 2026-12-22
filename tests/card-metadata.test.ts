@@ -90,6 +90,30 @@ test('canonical layouts use front/main faces or merged costs and types, never ru
     ['{W} // {U}', 'Instant // Sorcery'], ['{B} // {R}', 'Sorcery // Instant'], ['{1}{B} // {4}{B}', 'Enchantment — Room'],
     ['', 'Land'], [undefined, undefined], [undefined, undefined], [undefined, undefined],
   ]);
+  assert.deepEqual(output.cards.slice(0, 5).map(item => item.modalLand), [undefined, true, false, false, false]);
+});
+
+test('refresh backfills land-face metadata on a previously complete primary printing, then reuses it', async () => {
+  const known = card('Sea Gate Restoration // Sea Gate, Reborn', '3', {
+    manaCost: '{4}{U}{U}{U}', typeLine: 'Sorcery', manaValue: 7, thumbnailUrl: frontThumb,
+  });
+  const input = { ...snapshot([known]), completeBoards: ['main', 'commander'] as Snapshot['completeBoards'] };
+  const bodies: unknown[] = [];
+  const output = await enrichCardMetadata(input, {
+    wait: noWait, fetch: fixtureFetch({ object: 'list', data: [
+      remote(known.name, '3', { layout: 'modal_dfc', cmc: 7, card_faces: [
+        { mana_cost: '{4}{U}{U}{U}', type_line: 'Sorcery' },
+        { mana_cost: '', type_line: 'Land' },
+      ] }),
+    ] }, bodies),
+  });
+  assert.deepEqual(bodies, [{ identifiers: [{ set: 'tst', collector_number: '3' }] }]);
+  assert.deepEqual(output.cards[0], { ...known, modalLand: true });
+  const reused = await enrichCardMetadata(input, {
+    cachedCards: output.cards,
+    fetch: async () => assert.fail('known land-face data should not trigger a metadata request'),
+  });
+  assert.equal(reused.cards[0].modalLand, true);
 });
 
 test('deduplicates identifiers, batches at 75 sequentially, and requests rate-limit waits', async () => {

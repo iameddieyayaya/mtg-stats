@@ -85,6 +85,8 @@ test('tracked deck lifecycle, cron due state, concurrent runs and failed refresh
   scoped.searchParams.set('options', `-c search_path=${schema}`);
   process.env.DATABASE_URL = scoped.toString();
   process.env.MOXFIELD_MIN_REQUEST_INTERVAL_MS = '100';
+  // Do not inherit direct access from a developer's environment before the fetch fixture is mounted.
+  process.env.MOXFIELD_DIRECT_PROFILE = '';
   process.env.MOXFIELD_APPROVED_TOKEN = testToken;
   const visited: string[] = [];
   const listing = [{ id: first, name: 'First public deck' }];
@@ -125,6 +127,8 @@ test('tracked deck lifecycle, cron due state, concurrent runs and failed refresh
   });
 
   try {
+    // Serialize with account sync fixtures; their production advisory key is database-wide.
+    await admin.query('SELECT pg_advisory_lock(542801, 99)');
     await admin.query(`CREATE SCHEMA ${schema}`);
     const migrationClient = new pg.Client({ connectionString: scoped.toString() });
     await migrationClient.connect();

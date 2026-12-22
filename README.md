@@ -1,23 +1,18 @@
 # Deck Ledger
 
-A read-only comparison of owned decks from [Philthy_Mofo’s Moxfield Favorites](https://moxfield.com/users/Philthy_Mofo), with password-protected owner controls. Next.js, TypeScript, TanStack Table, and PostgreSQL. Tracking retains snapshots; favorite membership determines what the workspace compares and refreshes.
+Deck Ledger is a Commander analytics platform for Moxfield collections. Open `/` to start a personal workspace, `/tagging-guide` for role tags, or `/demo` to explore an interactive synthetic comparison. Built with Next.js, TypeScript, TanStack Table, and PostgreSQL.
 
-## Deploy a shareable demo
+## Public demo and legacy owner workspace
 
-Connect the GitHub repository to a Node.js 22+ web host that serves **HTTPS**. Create a **separate, empty PostgreSQL 14+ database** for the demo. Do not copy your local `.env`, database, or saved Favorites to the host.
+The homepage preview, public `/demo`, its detail pages, and its CSV use only the fictional, source-controlled lists in `lib/demo-fixtures.ts`. They do not read the legacy roster or personal account decks. The lists are short analytics examples, not full Commander decks. No database seed or network access is required for the public examples.
 
-1. Set `DATABASE_URL` to the demo database URL. To require a password for viewing, set `DEMO_OWNER_PASSWORD` and a separate `OWNER_KEY` generated with `openssl rand -hex 32`. For a public read-only demo, omit all three auth variables (`DEMO_OWNER_PASSWORD`, `OWNER_KEY`, and `OWNER_PASSWORD`). On Vercel, set variables in the environment you deploy to (Preview or Production), then redeploy. Leave `MOXFIELD_*` and scheduler secrets unset.
-2. Set the **build command** to `npm ci --include=dev && npm run build`.
-3. Run `npm run migrate && npm run demo:seed` once as a **release command** or in a host shell with the same environment. The seed creates three illustrative Favorites with tagged cards and turns off scheduled refresh. It refuses a roster with non-demo decks and leaves existing demo decks unchanged on rerun. It uses Scryfall only for printing metadata and current quotes; missing quotes are never invented.
-4. Set the **start command** to `npm start`. Next.js uses the host's `PORT` when provided. Open the HTTPS URL and check the three **Demo** Favorites, a score breakdown, and **Export CSV**.
+On Vercel, configure `DATABASE_URL` for personal accounts and legacy owner management, then apply `npm run migrate` before deployment. Leave `DEMO_OWNER_PASSWORD` unset for public demo access. To restrict demo access, set `DEMO_OWNER_PASSWORD` and a separate `OWNER_KEY`. This mode gives password holders the same synthetic examples; it does not disclose the owner workspace.
 
-Share the HTTPS URL, and the demo password only if configured. Viewers can compare and export Favorites but cannot edit, sync, or see tracked decks that aren't favorites. Never share `OWNER_KEY`.
-
-For public viewing with owner controls on Vercel, leave `DEMO_OWNER_PASSWORD` unset, keep a strong `OWNER_KEY`, and set `OWNER_PASSWORD` as a separate sensitive variable in the target environment. Redeploy and use **Owner sign in** to make changes. `OWNER_KEY` signs sessions and is not accepted at sign-in when `OWNER_PASSWORD` is set. CLI deployments exclude local `.env*` files; configure production credentials in Vercel.
+To manage the legacy roster, keep a strong `OWNER_KEY`, set a distinct `OWNER_PASSWORD`, and choose **Owner sign in** on `/demo`. Only this legacy owner session can read or export that roster. Personal account sign-in does not grant legacy owner access. CLI deployments exclude local `.env*` files; configure secrets in the target environment.
 
 ## Run it
 
-Requires Node.js 22+ and PostgreSQL 14+.
+Requires Node.js 26.x and PostgreSQL 14+. If using nvm, run `nvm install` from the project directory. Vercel uses `engines.node` for new builds and functions.
 
 ```sh
 npm ci
@@ -29,9 +24,32 @@ npm run migrate
 npm run dev
 ```
 
-Open `http://127.0.0.1:3000` to view Favorites. Click **Owner sign in** to edit and sign in with `OWNER_PASSWORD`, or with `OWNER_KEY` if no separate password is configured. In production run `npm run build` then `npm start` behind HTTPS (the owner cookie is Secure in production). Keep `.env` private. Back up PostgreSQL and pause the scheduler before upgrades. Run `npm run migrate` before starting the new app and sync worker. Migrations are transactional and applied once. Migration `003_favorite_decks.sql` adds `is_favorite` defaulting to `false`; it does not rewrite or delete snapshots. To roll back the application, stop the new app and worker and leave the column intact. An older worker ignores favorite membership, so leave it stopped if the restriction must remain in force.
+Open `http://127.0.0.1:3000` for the homepage or `/demo` for the synthetic comparison. In `/demo`, click **Owner sign in** to manage the legacy roster with `OWNER_PASSWORD`, or with `OWNER_KEY` if no separate password is configured. In production run `npm run build` then `npm start` behind HTTPS (the owner cookie is Secure in production). Keep `.env` private. Back up PostgreSQL and pause the scheduler before upgrades. Run `npm run migrate` before starting the new app and sync worker. Migrations are transactional and applied once. Migration `003_favorite_decks.sql` adds `is_favorite` defaulting to `false`; it does not rewrite or delete snapshots. A worker predating migration `003` ignores favorite membership; leave it stopped if the restriction must remain in force.
 
 To require a shared password for read-only viewing, set `DEMO_OWNER_PASSWORD` and `OWNER_KEY` in `.env` and restart `npm run dev`. This disables owner sign-in. Unset `DEMO_OWNER_PASSWORD` and restart to restore public viewing and owner sign-in. Switching modes invalidates existing sessions from the other mode.
+
+### Personal accounts
+
+Set `BETTER_AUTH_URL` to the canonical app origin and `BETTER_AUTH_SECRET` to a separate secret of at least 32 characters. Use HTTPS in production. Enable either or both sign-in methods:
+
+- **Google:** Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Register `<BETTER_AUTH_URL>/api/auth/callback/google` as the Google OAuth redirect URI.
+- **Email and password:** Set `AUTH_EMAIL_FROM` to an address on a [verified Resend sending domain](https://resend.com/docs/dashboard/domains/introduction) and set `RESEND_API_KEY` to a sending key. Add both as sensitive deployment variables. Better Auth requires email verification before password sign-in, sends password reset links, and revokes existing sessions after a reset. Users who originally signed in with Google can keep using Google or request a password reset at the same verified address to set a password on the same account.
+
+Without a configured sign-in method, the homepage, guide, and public demo remain available. There is no new database migration for email/password; the existing Better Auth tables store credentials, verification data, and rate limits.
+
+Run `npm run migrate` before enabling sign-in. Migrations `006` and `007` add auth and account tables without changing legacy workspace rows. Roll back by redeploying the prior build and leaving the new tables in place.
+
+Sign in and connect a Moxfield username or profile URL. You can also import a public export or your own Bulk Edit text. A submitted profile is not proof of ownership; Deck Ledger never signs in to Moxfield. Personal snapshots and CSV exports are private to the signed-in account. Changing profiles switches which saved decks appear without deleting prior imports.
+
+All connected Moxfield profiles sync automatically. The personal worker reads owned public decks, pinned Favorites, public deck-specific tags and supported metadata. Connecting queues a durable initial sync before leaving the page. Deck Ledger does not sign in to Moxfield or access private decks; text import remains available. `MOXFIELD_DIRECT_PROFILE` configures the separate legacy owner workspace only.
+
+Apply migrations `010`–`012` with `npm run migrate` before starting this release. `011` expands personal sync state and tracks inventory membership and source revisions; `012` includes present personal decks in the existing opt-in analyzer outbox. Existing personal profiles become eligible without reconnecting. Roll back the application and worker together and leave the additive columns and migrations in place.
+
+With Neon, run migrations using the direct connection URL. The app and workers can use its pooled URL: Moxfield synchronization uses a transaction-level lock while saving progress and rate-limit reservations separately.
+
+Set `MOXFIELD_ACCOUNT_SYNC_MINUTES` (15–10080, default 1440) on the web app and worker. Start at **1,440 minutes (daily)**; shorten only after measuring provider and workspace load. The worker validates paginated author results before reconciling, keeps old good snapshots on temporary failure, and avoids downloading unchanged revisions until the periodic recheck. A missing trustworthy revision triggers a normal refresh. Imported drafts remain available even after their remote counterpart leaves the public roster.
+
+Set `CRON_SECRET` in Vercel Production for `/api/sync/scheduled/accounts`. The [Vercel Schedule](https://vercel.com/docs/schedules/limits) ticks every 15 minutes (plus plan-specific jitter), but only processes profiles due in PostgreSQL. Check for a successful run after deploying. For faster queue drainage or more capacity, schedule `npm run sync:worker` once a minute on a Node host with the same database and environment. The server also starts a bounded tick after connecting or manually refreshing. Closing the tab does not cancel queued work. The project does not provision a separate worker host automatically.
 
 ### Local PostgreSQL with Docker
 
@@ -56,9 +74,9 @@ The default interval is **1,440 minutes**. Change it or disable scheduled work u
 
 ## Moxfield access
 
-**Live refresh and profile discovery require authorization.** Moxfield's [Terms of Service](https://moxfield.com/help/terms) prohibit systematic collection without written permission. For direct access, set `MOXFIELD_DIRECT_PROFILE` to the account covered by that permission. The app uses the same first-party JSON read routes as Moxfield’s public site; it does not sign in, use browser cookies, bypass access errors, or make upstream writes. These first-party routes are not a published, versioned integration contract.
+Personal sync uses the authorized first-party public author, Favorites, and deck JSON routes. They are not a published, versioned integration contract. The app does not use Moxfield cookies, bypass access errors or make upstream writes. The legacy owner source settings below do not constrain personal profiles.
 
-Direct discovery uses the public author search, checks ownership, and does not auto-track the results. Direct deck refresh for this workspace requires authorization for `Philthy_Mofo` and verifies the returned deck's owner. It reads the public `authorTags` map as deck-specific tags; private and owner-global tags are not available on this route. Apply `005_favorites_sync.sql` with `npm run migrate` before deploying code that syncs Favorites. It adds a nullable schedule clock only and can stay in place if the code is rolled back.
+The legacy workspace can use `MOXFIELD_DIRECT_PROFILE` for its configured owner feed. The worker verifies the returned deck's owner and uses the public `authorTags` map as deck-specific tags. Private and owner-global tags are not available on this route.
 
 If Moxfield supplies a different endpoint, authentication scheme, or normalized owner feed, configure the applicable endpoint variables instead. A configured normalized URL takes precedence for that operation. A regular Moxfield profile or deck link is not a feed URL.
 
@@ -70,6 +88,7 @@ If Moxfield supplies a different endpoint, authentication scheme, or normalized 
 | `MOXFIELD_APPROVED_TOKEN` | Optional bearer token for the approved feed. Never sent to the browser. |
 | `MOXFIELD_APPROVED_USER_AGENT` | Optional identifier supplied or approved by the source operator. |
 | `MOXFIELD_MIN_REQUEST_INTERVAL_MS` | Minimum spacing between request starts; 100–60,000 ms. Default: 1,500 ms. |
+| `MOXFIELD_ACCOUNT_SYNC_MINUTES` | Personal background refresh interval: 15–10080 minutes; default 1440. |
 
 ### Set up Favorites
 
@@ -126,19 +145,49 @@ The profile URL returns an array of `{ "id": "<22-character deck ID>", "name": "
 
 - **Primary deck:** Use the complete combined decklist when present, otherwise require complete main and commander boards. Sideboard, maybeboard, and companion never enter primary metrics. Only saved snapshots are read while browsing; a successful approved snapshot takes precedence over the text export.
 - **Devotion:** Count quantity-weighted `W/U/B/R/G` components of each mana-cost symbol once per color, including hybrid and Phyrexian symbols. Count standalone `{C}` separately. Generic costs and rules text do not contribute. All saved ` // ` cost faces contribute. Direct/printing metadata stores both faces for split cards and rooms, and the front or main face for layouts such as transforming, modal double-faced and Adventure cards. Missing costs make that deck’s devotion unavailable; an empty cost is known to have no symbols.
-- **Card types:** Creatures, Sorceries, Instants, Artifacts, Enchantments, and Lands are visible by default and can be toggled under **More columns → Card Types**. Counts are by primary-deck copy; an artifact creature counts in both columns. `0` is a verified zero; missing type metadata makes the deck’s type counts unavailable.
+- **Card types:** The Moxfield sync verifies each board count against the returned card quantities; the dashboard derives type counts from those saved copies, not from scraped page totals. An artifact creature counts in both columns. A modal double-faced card with a land back counts as a land as well as its front-face type without increasing the deck’s total copies. Mana curves still use the front face. A transform-only land back does not add a land. `0` is a verified zero; missing type metadata makes the deck’s type counts unavailable. Sync or reimport older lists to populate missing modal land metadata.
 - **Tag scores and counts:** In **Manage favorites → Settings → Scoring rules**, edit the per-copy points for Draw, Ramp, Removal, and Protection. Rules match whole tags after trimming, Unicode NFC normalization, and case-insensitive comparison; `Ramp` and `Ramp-` are distinct. When several configured tags match a card in one role, only the highest weight applies to its copies. Plan and Flavor count copies without weights. The default Plan mapping `P-` matches tags starting with `P-` (such as `P-Counters` or `P-Exile`); the default Flavor mapping `F-` matches tags starting with `F-`. Other mapped labels match exactly. Each copy counts at most once per role, even if several tags match. Empty rules or incomplete tag coverage are **unavailable**; verified coverage without a match is **0**. Click a score or count to see the saved labels and contributors. Saving rules recalculates from existing snapshots without syncing.
 - **Win Cons:** The comparison and CSV show weighted points: `Win Con` is 1 point per copy and `Win Con-` is 0.5 by default. When both tags match, the higher weight applies once per copy and the breakdown flags the overlap. Edit the weights under **Scoring rules**. The optional unweighted **Win Conditions** mapping remains separate.
 - **Estimated Power:** `(Draw + 0.9 × Ramp + 0.8 × Removal + 0.7 × Protection + Plan + 0.75 × Flavor + 1.5 × Win Cons + Lands) × (5 + deck MV − mean Favorites MV)`. The formula uses the dashboard’s weighted role scores, not the separate Vegetables tag count. Both mana values exclude lands, and the mean uses all favorites with a known mana value regardless of table filters. The table and CSV display rounded integers; sorting and the filtered median use unrounded scores. A missing input makes the score unavailable.
+- **Commander Bracket:** A provisional starting bracket from the December 2026 Wizards guidelines, separate from Estimated Power. Select a bracket to see the saved workspace deck’s supporting evidence, cards that need review, and links to mana and role breakdowns. The column is sortable but has no aggregate or heat band. CSV exports the number or `Unavailable`.
 - **Deck price (USD):** Use a timestamped provider total only if it covers every selected printing and finish on the primary deck. Direct sync prefers Moxfield’s TCGplayer Market quotes, then Scryfall for the same printing and finish. If an exact foil quote is unavailable, use a labeled nonfoil quote for the same printing, with TCGplayer preferred. Etched quotes do not use this fallback. Imports without Moxfield quotes use Scryfall. Click a saved price to see vendors, quote date, coverage, and unpriced copies. Missing quotes are omitted, never treated as free. CSV retains the coverage warning. Existing snapshots retain their saved quotes and vendors until the next successful sync.
 Use **Price source** to switch the dashboard, deck details, and CSV between TCGplayer Market and Card Kingdom. The choice is saved in the browser. Direct refreshes save both vendors when available; Card Kingdom totals never use TCGplayer or Scryfall quotes. Refresh older snapshots to populate any missing vendor quotes.
 
 In **Price details**, the top-five concentration ranks saved printing/finish entries by unit price × copies in the selected market. Its share uses only the priced subtotal, with copy coverage shown separately. A provider total without per-card contributions cannot show concentration.
 - **Mana curve and averages:** Use saved per-card mana values × quantity. The default excludes lands from both the numerator and denominator; add **Avg. Mana Value (With Lands)** under **More columns**. With lands uses their actual mana values, including zero when known. Missing required metadata makes the corresponding average and curve unavailable. Click either average for the same scope’s curve (bins 0–6 and 7+; fractional values use the lower bin). Split cards and rooms use the card’s combined mana value; Adventure and front/back cards use the canonical deck mana value. Reversible cards require an identified face or matching face metadata.
 
+Bracket reports require a complete 100-copy Commander snapshot. They can infer Commander format from a complete main deck and one or two marked commanders. For a combined export, check **This is a Commander deck** on import; the report does not guess the commander. The active approved feed still takes precedence over a text export. A recommendation does not verify legality, intent, or pace. The local bracket calculation does not submit decklists.
+
+Maintainers can refresh the local Scryfall and Commander Spellbook evidence with `node --max-old-space-size=2048 --import tsx scripts/update-bracket-data.ts`. The explicit update streams the public Spellbook bulk export with a 512 MiB compressed and decompressed cap, validates required references, and atomically replaces the checked-in index (up to 2 MiB). Browsing does not refresh it.
+
+### External analyzer jobs
+
+EDH Power Level and EDHcheck have optional, sortable comparison columns and saved per-deck reports. Select a score to see its evidence, analysis date, and any durable result link. Changed decks retain the last score marked **Outdated** until a new result completes. Enable sharing per provider in the dashboard’s **Analyzer settings** dialog.
+
+- [EDH Power Level](https://edhpowerlevel.com/button/) documents a browser prefill: `?d=` contains tilde-separated quantity/name lines, spaces as `+`, and the `~Z~` terminator. The adapter uses explicit commander and mainboard sections. Its [public frontend](https://edhpowerlevel.com/js/main-CpuLeVuN.js) calculates scores in the browser but fetches card data. The [MIT-licensed HXDEC library](https://github.com/Runeform/hxdec) converts lists; it does not score them. Prefill links include the decklist and are never stored as result links.
+- [EDHcheck](https://edhcheck.com/) documents pasting a list with the commander first. Its [methodology](https://edhcheck.com/how-we-score/) publishes scoring rules, but not a public API or a licensed scoring engine. Its [public frontend](https://edhcheck.com/_next/static/chunks/0q6osk8g.~5j2.js) sends new analyses to a server and supports App Check. Its [terms](https://edhcheck.com/terms/) restrict scraping and automated bulk requests. Ask for an approved submission path that does not require challenge automation. The normal session-local analysis URL is not retained, and the adapter never clicks Save or Share.
+
+**Live adapters default off.** Before enabling either, confirm provider permission for unattended submissions, allowed domains, and the request interval. A public form or prefill link is not that permission. No credentials, challenge workarounds, or private API calls are used. If browser access is refused, that provider is paused in PostgreSQL; the other provider continues. An operator must confirm access before clearing `blocked_at` on that provider’s `mode = 'live'` row in `analyzer_provider_rate`. Refresh failed decks after resuming.
+
+#### Vercel analyzer worker
+
+The `deck-analyzers` Vercel schedule POSTs to `/api/cron/analyzers` daily at 13:00 UTC. The route requires Vercel's `CRON_SECRET` bearer token; the legacy `SYNC_CRON_KEY` is not accepted. Keep the daily cadence on Hobby to preserve the run quota used by Moxfield sync. On Pro, `*/5 * * * *` is a reasonable starting point if the provider-approved throughput warrants it. Moxfield sync persists analyzer changes in PostgreSQL and does not launch a browser or wait for an analyzer.
+
+Use the existing Node.js 26 deployment and pooled `DATABASE_URL`. The analyzer route traces packaged Chromium and Playwright Core into its own function, not other pages or workers. A tick holds one PostgreSQL advisory lock, reuses one sandboxed browser, and visits one provider at a time in separate browser contexts. Per-provider rate reservations, per-job leases, retries and content hashes persist in the existing tables. No new migration or paid service is required for the schedule itself.
+
+The function has a 150-second cap. Its defaults are a 115-second processing deadline, at most two jobs per tick, and at most 35 seconds per job. Optional bounds: `ANALYZER_EXECUTION_MS` (10,000–130,000), `ANALYZER_BATCH_SIZE` (1–8), and `ANALYZER_JOB_TIMEOUT_MS` (5,000–35,000). The worker stops claiming jobs as the deadline approaches; an interrupted job becomes eligible again after its lease and provider rate reservation expire. With the default daily schedule and rate interval, budget at most one new result per enabled provider a day per deployment, across all workspaces.
+
+Before enabling a provider, apply existing migrations with `npm run migrate`, confirm both its independent permission and the provider-approved minimum interval, and verify sandboxed Chromium on the deployed runtime. Test on a Preview deployment with both modes `off`, an unreachable test `DATABASE_URL`, `ANALYZER_PREVIEW_SMOKE=yes`, and a temporary `CRON_SECRET`. An authenticated POST renders only a local static fixture and returns launch, memory and cleanup diagnostics; it never opens a database connection or contacts either analyzer. Only `sandboxed.status: "ready"` qualifies. The offline diagnostic may run without the browser sandbox; the live route never does. Leave both provider modes off if the runtime cannot start Chromium sandboxed.
+
+Set only the approved provider's `*_MODE=browser`, `*_BROWSER_APPROVED=yes`, and `*_INTERVAL_MS` on the verified production deployment. Use at least its approved interval and at least 60 seconds, up to 24 hours. For rollback, disable `deck-analyzers` or redeploy with both modes `off`; keep Moxfield schedules and persisted results intact. An already-sent request cannot be recalled.
+
+For **local development**, use a disposable database and `EDH_POWER_LEVEL_MODE=mock` and/or `EDHCHECK_MODE=mock` for both the app and worker (`NODE_ENV=development`). Grant consent in the dashboard and run `npm run analyzers:worker`. Mock scores are labeled, are never executed or read in production, and do not authorize live analysis. Browser adapter tests use local synthetic pages.
+
+Opted-in personal decks and legacy favorites with complete 100-card Commander lists qualify. Live providers require marked commanders; EDHcheck accepts one, so partner decks are not sent there. Imports and syncs automatically queue new primary-list hashes. Metadata, tag and optional-board changes do not resend an unchanged list. Per-deck and bulk refresh can re-run a completed hash without duplicating pending work. Revoking consent deletes that provider’s workspace queue and cache; an already-sent request cannot be recalled. Only primary card names, quantities, and roles are sent. Review provider retention before opting in ([EDHcheck privacy policy](https://edhcheck.com/privacy/)).
+
 ### Comparison scope
 
-Search (name or strategy), commander color identity, and sync status filter the favorite set. **Favorites overview** starts with the mana devotion pie (share of mana symbols from decks with complete costs, not commander color identity) and color leaders, followed by combined deck price, unweighted mean of known per-deck mana averages excluding lands, and median primary-deck land copies. Coverage notes appear when available values represent only part of the filtered set. **Typical mana curve** shows the median copy count per mana-value bin, excluding lands, for matching decks with complete curves.
+Personal dashboards compare **All decks** or **Favorites**. Search, color identity, and sync status filter the current view. The comparison stays above secondary analytics. The contextual metric help explains coverage, values and controls. Mana curves, color devotion, pricing, card types, roles, shared cards, and deck overlap appear only when their inputs exist. The default Estimated Power baseline remains the mean mana value across saved Favorites, even in the All decks view.
 
 Inside **Typical mana curve**, select one to four favorites and a role to see weighted points by saved mana value, with lands and unknown values shown separately. Open a bucket’s points to see the matched tags and the weight applied per copy. The mana value 0–2 share uses all of that deck’s role points as its denominator; it does not predict when a card can be played.
 
@@ -151,7 +200,9 @@ Thumbnails show one saved printing per card and appear after its snapshot is ref
 
 The table and CSV summarize copy counts, mana pips, and tag scores with medians, including verified zeros and excluding unavailable values. The table tints those cells relative to the matching median, not deck quality. Mana values still use means, and the combined price sums known deck prices. Shared copies count in each deck; the total is not collection value. Selecting 2–4 favorites compares them against all matching favorites without changing the overview or summary. If a filter hides a checked deck, it clears that deck’s selection.
 
-The default table and unparameterized CSV show deck name, identity, price, mana value without lands, all six card type counts, then core role scores and counts. Table headers use short labels where space is tight; tooltips, the column picker, and CSV keep full names. The table summary shows values only; **Metric definitions & coverage** explains the calculations. **More columns** toggles card types and adds snapshot details, mana value with lands, advanced tags, and devotion. **Export CSV** uses the active filters and visible columns; sorting does not change the export or any summary.
+The default table and unparameterized CSV show deck name, identity, price, mana value without lands, Commander bracket, card type counts, and core role scores and counts. Table headers use short labels where space is tight; tooltips, **Columns**, and CSV keep full names. **Columns** also exposes source, mana value with lands, additional tags, and devotion. **Export CSV** uses the current collection view, filters, and visible local columns; external analyzer scores and client-side sorting do not affect the export.
+
+**Overview, price & devotion** appears above the comparison when matching decks have metric data. It uses the same current filters and remains collapsible.
 
 ## Checks
 
@@ -161,4 +212,6 @@ npm run build
 TEST_DATABASE_URL=postgresql://localhost/deck_ledger_test npm test
 ```
 
-Use a disposable PostgreSQL database for integration tests. Each creates and drops its own isolated schema. The sync test verifies migration defaults, snapshot preservation, and scheduler authentication with a synthetic approved feed; it never calls Moxfield. The export test sends the dashboard’s filtered CSV request through the real route and checks rows, columns, totals, and coverage. Without `TEST_DATABASE_URL`, both PostgreSQL integration tests are skipped.
+Use a disposable PostgreSQL database for integration tests. Each creates and drops its own isolated schema. The legacy sync and account sync tests use synthetic approved feeds or exact destination fixtures, never live Moxfield. The export tests exercise both CSV routes, including isolation across real Better Auth test sessions. Without `TEST_DATABASE_URL`, PostgreSQL integration tests are skipped.
+
+With Playwright Chromium installed, run the signed-in dashboard smoke test with `TEST_DATABASE_URL=postgresql://localhost/deck_ledger_test TEST_DASHBOARD_BROWSER=1 node --import tsx --test tests/dashboard-browser.test.ts`. It starts a temporary app with synthetic Moxfield fixtures, verifies automatic sync with the browser closed, and checks desktop, tablet, and mobile layouts.

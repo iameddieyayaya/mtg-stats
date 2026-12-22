@@ -4,7 +4,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'Deck Ledger · MTG Analytics',
-  description: 'A private comparison ledger for favorite Moxfield decks.',
+  description: 'Compare and analyze your Magic: The Gathering Commander decks with analytics from your Moxfield collection.',
   robots: { index: false, follow: false },
 };
 
