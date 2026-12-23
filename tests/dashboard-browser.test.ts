@@ -121,7 +121,9 @@ test('personal dashboard transitions from onboarding to a responsive synced coll
     await settings.focus();
     await dashboard.keyboard.press('Enter');
     const analyzerDialog = dashboard.getByRole('dialog', { name: 'Analyzer settings' });
-    await analyzerDialog.getByRole('button', { name: 'Opt in to EDH Power Level (local test)' }).waitFor();
+    await analyzerDialog.getByRole('heading', { name: 'EDH Power Level' }).waitFor();
+    await analyzerDialog.getByText('Off', { exact: true }).waitFor();
+    await analyzerDialog.getByRole('button', { name: 'Enable EDH Power Level (local test)' }).waitFor();
     await dashboard.keyboard.press('Escape');
     assert.equal(await settings.evaluate(element => document.activeElement === element), true);
     await table.getByRole('checkbox', { name: 'Compare Browser Favorite' }).check();

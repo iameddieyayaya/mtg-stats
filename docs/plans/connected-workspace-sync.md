@@ -9,7 +9,7 @@ All connected handles use the authorized Moxfield public API adapter. Deck Ledge
 1. Connecting a handle queues work in PostgreSQL before redirecting. The web action can start a bounded server-side tick after sending the response; browser refreshes only read state.
 2. The shared Moxfield worker pages and validates a public author roster and the pinned Favorites set. Publish a roster only after pagination validates, preserve manually imported favorites, and do not carry late writes across profile switches. Skip full snapshots for proven unchanged revisions until the periodic recheck. Missing trustworthy revisions force a normal refresh.
 3. PostgreSQL owns the cursor, retry schedule, effort budgets, and workspace isolation. The Vercel Schedule drains the queue every 15 minutes; each profile defaults to daily refresh. An optional minute scheduler on a Node host drains large backlogs faster.
-4. Saved snapshot changes feed the existing analyzer outbox; scoped hash jobs, provider rate/lease tables and opt-in remain separate. Only an independently enabled sandboxed Chromium worker can run live provider submissions. The web process never launches Playwright.
+4. Saved snapshot changes feed the analyzer outbox; scoped hash jobs, provider rate/lease tables and revocable per-workspace settings stay separate. Both live providers default on for existing and new workspaces after migration `013`; only the independently enabled sandboxed Chromium worker can run live submissions. The web process never launches Playwright.
 
 ## Presentation
 

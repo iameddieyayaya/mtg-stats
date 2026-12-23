@@ -37,11 +37,14 @@ function provider(analyze: ActiveAnalyzerProvider['analyze']): ActiveAnalyzerPro
   return { id: providerId, mode: 'mock', intervalMs: 0, analyze };
 }
 
-async function account(t: TestContext) {
+async function account(t: TestContext, keepDefaultLiveConsent = false) {
   assert.ok(databaseUrl);
   const fixture = await accountFixture(t, databaseUrl);
   const user = await fixture.users.saveUser(fixture.users.createUser({ email: 'analyzer@example.test' }));
   await connectAccountProfile(user.id, profile);
+  if (!keepDefaultLiveConsent) {
+    await fixture.database.query(`DELETE FROM analyzer_consents WHERE scope_key = $1 AND mode = 'live'`, [`account:${user.id}:${profile}`]);
+  }
   const token = await claimAccountImport(user.id, profile);
   assert.ok(token);
   const scope: AnalyzerScope = { kind: 'account', userId: user.id, profile };
@@ -108,6 +111,34 @@ test('analyzer input rejects incomplete, non-Commander and wrong-size snapshots 
   assert.ok(accepted.cards.every(entry => entry.board === 'decklist'));
   delete combined.format;
   assert.equal(analyzerDeck(combined), null);
+});
+
+test('live analysis defaults on for legacy and new workspaces and queues existing saved lists', integration, async t => {
+  const { database, scope, save } = await account(t, true);
+  const originalEnvironment = process.env;
+  process.env = {
+    ...process.env, NODE_ENV: 'production',
+    EDH_POWER_LEVEL_MODE: 'browser', EDH_POWER_LEVEL_BROWSER_APPROVED: 'yes', EDH_POWER_LEVEL_INTERVAL_MS: '86400000',
+    EDHCHECK_MODE: 'browser', EDHCHECK_BROWSER_APPROVED: 'yes', EDHCHECK_INTERVAL_MS: '86400000',
+  };
+  try {
+    const settings = await readAnalyzerSettings(scope);
+    assert.equal(settings['edh-power-level'].consented, true);
+    assert.equal(settings.edhcheck.consented, true);
+    const legacy = await database.query(`SELECT provider FROM analyzer_consents WHERE scope_key = 'legacy' AND mode = 'live' ORDER BY provider`);
+    assert.deepEqual(legacy.rows.map(row => row.provider), ['edh-power-level', 'edhcheck']);
+
+    await save(firstId, completeSnapshot());
+    assert.deepEqual(await runAnalyzerTick(), { dispatched: 1, attempted: 0 });
+    const jobs = await database.query(`SELECT provider, mode, status FROM analyzer_jobs
+      WHERE scope_key = $1 ORDER BY provider`, [`account:${scope.userId}:${scope.profile}`]);
+    assert.deepEqual(jobs.rows, [
+      { provider: 'edh-power-level', mode: 'live', status: 'pending' },
+      { provider: 'edhcheck', mode: 'live', status: 'pending' },
+    ]);
+  } finally {
+    process.env = originalEnvironment;
+  }
 });
 
 test('durable account jobs require consent, isolate owners and profiles, cache hashes, and allow repeat refresh', integration, async t => {
@@ -426,7 +457,7 @@ test('personal inventory deck changes enqueue only new primary cardlists', integ
 });
 
 test('live runners require approved flags and live consent, pause independently, and persist only durable result links', integration, async t => {
-  const { database, scope, save, deck } = await account(t);
+  const { database, scope, save, deck } = await account(t, true);
   const fetch = enableMocks(t);
   await save(firstId, completeSnapshot());
   assert.equal(await setAnalyzerConsent(scope, providerId, true), true);
@@ -453,12 +484,9 @@ test('live runners require approved flags and live consent, pause independently,
   assert.deepEqual(await runAnalyzerTick(runners), { dispatched: 0, attempted: 0 });
   process.env.EDH_POWER_LEVEL_BROWSER_APPROVED = 'yes';
   process.env.EDHCHECK_BROWSER_APPROVED = 'yes';
-  assert.equal((await readAnalyzerSettings(scope))[providerId].consented, false, 'mock opt-in must not authorize a transmission');
-  assert.equal((await runAnalyzerTick(runners)).attempted, 0);
-  assert.equal(await setAnalyzerConsent(scope, providerId, true), true);
-  assert.equal(await setAnalyzerConsent(scope, 'edhcheck', true), true);
+  assert.equal((await readAnalyzerSettings(scope))[providerId].consented, true, 'live workspace permission is enabled by default');
+  assert.equal((await runAnalyzerTick(runners)).attempted, 2, 'new live jobs run without per-workspace setup');
   assert.equal((await runAnalyzerTick()).attempted, 0, 'the web/sync process dispatches only');
-  assert.equal((await runAnalyzerTick(runners)).attempted, 2);
   const first = await readAnalyzerReport(scope, await deck());
   assert.equal(first[providerId].status, 'Unavailable');
   assert.match(first[providerId].message ?? '', /paused/);
